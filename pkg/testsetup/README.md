@@ -207,7 +207,7 @@ log:
     level: warn
 
 db_configs:
-  - url: "postgres://postgres:password@127.0.0.1:5432/mydb?sslmode=disable&TimeZone=Asia/Shanghai"
+  - dsn: "postgres://postgres:password@127.0.0.1:5432/mydb?sslmode=disable&TimeZone=Asia/Shanghai"
 
 redis_config:
   service: myapp

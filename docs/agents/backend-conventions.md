@@ -449,7 +449,9 @@ func (ctr *userCtr) Create(ctx *gin.Context) {
 
 ```yaml
 db_configs:
-  - url: "postgres://..."
+  # 键名必须是 dsn（golib v1.41.2 起 dbgorm.Config.URL → DSN）：写成旧的 url 不会报错，
+  # 而是 DSN 取到空串、启动才炸「no registered dialector matches dsn」。
+  - dsn: "postgres://..."
     service: demo
     max_idle_conns: 10
     max_open_conns: 100
