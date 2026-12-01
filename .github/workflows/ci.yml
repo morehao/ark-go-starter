@@ -165,7 +165,7 @@ jobs:
 
       - name: Cache oapi-codegen binary
         if: needs.changes.outputs.contracts == 'true'
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/go/bin/oapi-codegen
           key: oapi-codegen-${{ env.OAPI_CODEGEN_VERSION }}
@@ -211,7 +211,7 @@ jobs:
 
       - name: Restore Go cache
         id: go-cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: |
             ~/.cache/go-build
@@ -244,7 +244,7 @@ jobs:
         if: >-
           (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch')
           && steps.go-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: |
             ~/.cache/go-build
@@ -270,7 +270,7 @@ jobs:
 
       - name: Restore Go cache
         id: go-cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: |
             ~/.cache/go-build
@@ -291,7 +291,7 @@ jobs:
         if: >-
           (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch')
           && steps.go-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: |
             ~/.cache/go-build
@@ -348,7 +348,7 @@ jobs:
 
       - name: Restore Go cache (race flavor)
         id: go-cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: |
             ~/.cache/go-build
@@ -376,7 +376,7 @@ jobs:
           matrix.module == 'api'
           && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch')
           && steps.go-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: |
             ~/.cache/go-build
@@ -417,7 +417,7 @@ jobs:
           cache: false
 
       - name: Restore Go cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: |
             ~/.cache/go-build
@@ -427,7 +427,7 @@ jobs:
             go-lint-${{ env.GO_CACHE_VERSION }}-
 
       - name: Cache govulncheck binary
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/go/bin/govulncheck
           key: govulncheck-${{ env.GOVULNCHECK_VERSION }}
