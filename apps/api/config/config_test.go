@@ -5,6 +5,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/morehao/golib/gutil"
 )
 
 // TestIAMConfig_EffectiveMode 覆盖两态 mode 的归一化与非法值处理。
@@ -43,4 +45,23 @@ func TestIAMConfig_Validate(t *testing.T) {
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "invalid iam.mode")
 	})
+}
+
+// TestShippedConfigsDBConfigsHaveDSN 守护 golib v1.41.2 的破坏性改名（dbgorm.Config.URL → DSN）。
+//
+// 键名写成旧的 url 不会报「未知字段」，只会让 Config.DSN 静默为空，直到连库才炸
+// "no registered dialector matches dsn"。随仓库发布的每份配置都必须能读出非空 dsn。
+func TestShippedConfigsDBConfigsHaveDSN(t *testing.T) {
+	for _, name := range []string{"config.yaml", "config.test.yaml", "config.prod.yaml"} {
+		t.Run(name, func(t *testing.T) {
+			var cfg Config
+			gutil.LoadYamlConfig(name, &cfg)
+
+			require.NotEmpty(t, cfg.DBConfigs, "db_configs 不能为空")
+			for i, dbCfg := range cfg.DBConfigs {
+				assert.NotEmpty(t, dbCfg.DSN, "db_configs[%d].dsn 为空：配置可能仍用已废弃的 url 键", i)
+				assert.Contains(t, dbCfg.DSN, "://", "db_configs[%d].dsn 应仍是带 scheme 的连接串", i)
+			}
+		})
+	}
 }

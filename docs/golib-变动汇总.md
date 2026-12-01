@@ -332,7 +332,7 @@ ark-go-starter 本次迁移涉及的文件分类：
 
 ## 七、样板库切换为 PostgreSQL（v1.32.23 之后的配套调整）
 
-本项目自本次起以 **PostgreSQL 为样板库**：默认配置、DDL、健康检查、文档均以 PG 为准；MySQL 驱动保留注册，改 `db_configs.url` 前缀即可切回。
+本项目自本次起以 **PostgreSQL 为样板库**：默认配置、DDL、健康检查、文档均以 PG 为准；MySQL 驱动保留注册，改 `db_configs.dsn` 前缀即可切回。
 
 ### 7.1 变更点
 
@@ -692,3 +692,45 @@ ALTER TABLE core_setting RENAME COLUMN group_name TO `group`;
 - `apps/api/e2e/setting_e2e_test.go`（2 处）：`DELETE FROM core_setting WHERE group_name = ?` → `DELETE FROM core_setting WHERE "group" = ?`（PostgreSQL 保留字，按仓库既有裸 SQL 风格加双引号）。
 - 业务代码全部走 `gsetting` API（`Group` / `SettingCond.Group`），无感；对外 JSON 契约字段本就叫 `group`，不变。
 - **升级已有部署库时**：按 12.5 的 SQL 先做列改名再发布新二进制。
+
+## 十三、v1.39.2 → v1.41.2 升级记录：`dbgorm.Config.URL` → `DSN`（破坏性变更）
+
+升级目标：`github.com/morehao/golib` v1.39.2 → **v1.41.2**（PR #184）。本仓库触及的破坏性变更只有这一处，**连接串的值不变**（仍是带 scheme 的 `mysql://` / `postgres://` / `sqlite://`），改的是字段名与 yaml 键名；v1.40/v1.41 其余变更（gasync 能力补齐、S3 校验和算法、依赖批量升级等）对现有调用点兼容，编译与集成测试均无感。
+
+### 13.1 golib 侧变更
+
+| 层 | 旧（≤ v1.39.2） | 新（v1.41.2） |
+|----|----|----|
+| Go 字段 | `dbgorm.Config.URL` | `dbgorm.Config.DSN` |
+| yaml 键 | `url` | `dsn` |
+| `DialectorFactory` 方法 | `MatchURL(url string) bool` / `ParseURL(url string) (string, error)` | `MatchDSN(dsn string) bool` / `ParseDSN(dsn string) (string, error)` |
+| `Dialector` | `Dialector(url string)` | `Dialector(dsn string)`（签名不变，仅形参名） |
+| 错误文案 | `no registered dialector matches url` | `no registered dialector matches dsn` |
+
+**为什么叫破坏性**：yaml 键改名后旧键不会报「未知字段」，而是被静默忽略 —— `Config.DSN` 保持空串，直到 `dbgorm.New` 匹配 dialector 时才炸「no registered dialector matches dsn」。配置与代码分处两地时极易漏改。
+
+### 13.2 对 ark-go-starter 的影响
+
+- **Go 代码零改动**：仓库没有自写 driver（只 blank import `dbgorm/driver/postgres`），全仓无 `MatchURL` / `ParseURL` 调用；也没有 `dbgorm.Config{URL: ...}` 这类字面量构造 —— `apps/api/config/config.go` 与 `pkg/testsetup/base_initializer.go` 只引用类型 `[]dbgorm.Config`，yaml tag 由 golib 侧 `dsn` 决定。
+- **风险全在配置文件**：开发/测试/生产三份配置都写的是 `- url:`，不改则启动即 panic（见 13.4 的反证）。
+- **数据库行为不变**：`Service` / 连接池（`max_idle_conns` 等）/ `slow_threshold` 等字段与语义均未变，无需迁移数据或 DDL。
+
+### 13.3 本仓库适配点
+
+- `apps/api/go.mod`、`pkg/go.mod` 的 golib 版本行，及两个 `go.sum`（`go mod tidy` 后无其它传递依赖变化）。
+- 配置键 `url` → `dsn`：`apps/api/config/config.yaml`、`config.test.yaml`、`config.prod.yaml`（都只在 `db_configs` 这一处；`base_url` / `jwks_url` 等无关键未动）。
+- `apps/api/config/config.yaml` 的 `db_configs` 段补注释，写明键名必须是 `dsn` 及漏改后的报错，避免回归。
+- 文档同步：[backend-conventions.md](agents/backend-conventions.md#数据库连接池硬性要求) 的连接池样例、[pkg/testsetup/README.md](../pkg/testsetup/README.md) 的配置样例、[golib.md](agents/golib.md) 的版本号与 `dbgorm` 行备注。
+- **未动**：`apps/api/config/code_gen.yaml` 的 `database_dsn` 是 gocli 代码生成配置的字段名，与 `dbgorm.Config` 无关；`scripts/quickstart.sh` 只替换 DSN 值（正则匹配 `postgres://...`），不依赖键名。
+
+### 13.4 验证
+
+| 项 | 结果 |
+|----|----|
+| `go build ./apps/api/... ./pkg/...`、`go vet` | 通过 |
+| `make lint` | 两个模块均 `0 issues` |
+| `make test APP=demo`（单元，无 DB） | 全部通过 |
+| 起服务正测 | 临时库 `demo_dsn_check` + 复制 `config.yaml`（仅改库名）启动，`GET /v1/demo/health` 返回 `{"postgres":"ok","redis":"ok"}`，SQL 日志 `db.name=demo_dsn_check` —— 证明 `dsn:` 被正确读取 |
+| 起服务反证 | 同一份配置把 `dsn:` 改回 `url:`，启动即 `panic: server init failed, error: init db failed: ... match dialector failed: no registered dialector matches dsn` |
+
+> 冒烟结束后已删除临时库与临时配置，`demo` 库未受影响。

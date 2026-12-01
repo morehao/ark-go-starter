@@ -2,7 +2,7 @@
 
 > 上级入口：[AGENTS.md](../../AGENTS.md)　·　文档中心：[docs/agents/README.md](./README.md)
 
-本项目的通用基础能力（日志、DB 客户端、错误码、上下文、路由分组等）统一复用 [`github.com/morehao/golib`](https://github.com/morehao/golib)，**写新功能前先查本页，能复用的不要自己造轮子**。当前版本以 `pkg/go.mod` 中声明为准（现为 `v1.38.3`）。
+本项目的通用基础能力（日志、DB 客户端、错误码、上下文、路由分组等）统一复用 [`github.com/morehao/golib`](https://github.com/morehao/golib)，**写新功能前先查本页，能复用的不要自己造轮子**。当前版本以 `pkg/go.mod` 中声明为准（现为 `v1.41.2`）。
 
 破坏性变更与升级记录见 [docs/golib-变动汇总.md](../golib-变动汇总.md)（升级 golib 版本时必读，并追加记录）。
 
@@ -29,7 +29,7 @@
 | `biz/gserver/ginserver` | ✅ | 路由分组工厂 `/v1/{app}`，自动挂 otel + 访问日志中间件 | `NewRouterGroups(engine, appName, versions...)` |
 | `biz/gserver/gindocs` | ✅ | Swagger 文档挂载 | |
 | `biz/gobject` | ✅ | UserClaims / OperatorBaseInfo / PageQuery 等通用对象 | DTO 中分页参数直接用 `gobject.PageQuery` |
-| `dbaccess/dbgorm` | ✅ | GORM MySQL/PostgreSQL 客户端 | 驱动子包需 blank import：`dbgorm/driver/postgres` |
+| `dbaccess/dbgorm` | ✅ | GORM MySQL/PostgreSQL 客户端 | 驱动子包需 blank import：`dbgorm/driver/postgres`；v1.41.2 起 `Config.URL`→`Config.DSN`，yaml 键 `url`→`dsn` |
 | `dbaccess/gormdao` | ✅ | 泛型 DAO（原 `genericdao`） | `gormdao.NewDao[T,L](table, name, getDB)`，见 [变动汇总](../golib-变动汇总.md) |
 | `dbaccess/dbredis` | ✅ | Redis 客户端 | |
 | `dbaccess/dbes` | ⬜ | Elasticsearch 客户端 | 本项目已移除 ES 集成（无 DDL、无健康检查项），需要时再引入 |

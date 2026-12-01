@@ -98,7 +98,7 @@ require (
 	github.com/morehao/ark-go-starter/pkg v0.0.0-00010101000000-000000000000
 	github.com/morehao/ark-iam/contract v0.1.0
 	github.com/morehao/ark-iam/sdk v0.7.0
-	github.com/morehao/golib v1.39.2
+	github.com/morehao/golib v1.41.2
 	github.com/stretchr/testify v1.12.1
 	github.com/swaggo/swag v1.16.6
 	gorm.io/gorm v1.31.2
