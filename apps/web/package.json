@@ -14,12 +14,12 @@
     "@ark-go-starter/api": "workspace:*",
     "@ark-go-starter/types": "workspace:*",
     "@ark-go-starter/ui": "workspace:*",
-    "@morehao/ark-iam-react": "^0.3.5",
+    "@morehao/ark-iam-react": "^0.4.0",
     "antd": "catalog:",
-    "js-sha256": "^1.0.0",
+    "js-sha256": "^1.1.0",
     "react": "catalog:",
     "react-dom": "catalog:",
-    "react-router-dom": "^7.18.5"
+    "react-router-dom": "^7.18.7"
   },
   "devDependencies": {
     "@ark-go-starter/tsconfig": "workspace:*",
