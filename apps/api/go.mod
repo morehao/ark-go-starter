@@ -94,7 +94,7 @@ replace github.com/morehao/ark-go-starter/pkg => ../../pkg
 
 require (
 	github.com/gin-gonic/gin v1.12.0
-	github.com/golang-jwt/jwt/v5 v5.3.1
+	github.com/golang-jwt/jwt/v5 v5.4.0
 	github.com/morehao/ark-go-starter/pkg v0.0.0-00010101000000-000000000000
 	github.com/morehao/ark-iam/contract v0.1.0
 	github.com/morehao/ark-iam/sdk v0.7.0
