@@ -10,9 +10,9 @@ catalog:
   typescript: 5.9.3
   react: ^19.3.1
   react-dom: ^19.3.1
-  antd: ^6.7.0
+  antd: ^6.7.2
   '@ant-design/icons': ^6.3.4
-  '@types/react': ^19.3.0
+  '@types/react': ^19.3.3
   '@types/react-dom': ^19.3.0
 
 # 额外用 overrides 全局兜底：tests/e2e 的 package.json 不在本任务写范围（仍声明 ^7.0.2），
