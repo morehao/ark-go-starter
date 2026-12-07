@@ -4,12 +4,12 @@ go 1.27.4
 
 require (
 	github.com/gin-gonic/gin v1.12.0
-	github.com/golang-jwt/jwt/v5 v5.3.1
+	github.com/golang-jwt/jwt/v5 v5.4.0
 	github.com/morehao/ark-iam/contract v0.1.0
 	github.com/morehao/ark-iam/sdk v0.7.0
 	github.com/morehao/golib v1.41.2
-	github.com/oapi-codegen/runtime v1.6.0
-	github.com/redis/go-redis/v9 v9.23.0
+	github.com/oapi-codegen/runtime v1.9.1
+	github.com/redis/go-redis/v9 v9.24.1
 	github.com/stretchr/testify v1.12.1
 	gorm.io/gorm v1.31.2
 )
