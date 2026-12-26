@@ -495,7 +495,7 @@ export interface FileDetail {
   // 存储 URI
   storage_uri: string
   // 上传会话 ID（仅分片上传时有值）
-  upload_id?: string
+  multipart_upload_id?: string
   // 文件状态：pending/uploading/completed/failed/aborted
   status: string
   // 创建时间（RFC3339）
@@ -522,12 +522,10 @@ export interface ListPartsResp {
   next_part_number_marker?: number
 }
 
-/** 按内容哈希查重结果（对应 ginupload.checkExistResponse） */
-export interface CheckExistResp {
-  // 内容是否已存在
+/** 按内容哈希查重结果（对应 ginupload.existsByHashResponse，POST /demo/files/exists-by-hash） */
+export interface ExistsByHashResp {
+  // 内容是否已存在（只此一个字段：命中不返回文件详情，也没有 HTTP 秒传路由）
   exists: boolean
-  // 命中时的文件记录
-  file?: FileRecord
 }
 
 /** 下载地址响应（对应 ginupload.presignURLResponse） */

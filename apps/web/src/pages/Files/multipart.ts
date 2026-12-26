@@ -18,7 +18,7 @@ import type { FileRecord, PresignURLResp } from '@ark-go-starter/types'
  * 接口分块计算，堆占用只与分块大小相关；上传阶段则逐片取预签名地址直传。
  *
  * 契约（golib ginupload /files/multipart）：
- *   POST /v1/demo/files/multipart                 → {file_id, upload_id}（content_hash 必填）
+ *   POST /v1/demo/files/multipart                 → {file_id, multipart_upload_id}（content_hash 必填）
  *   POST /v1/demo/files/multipart/:id/parts       → {url, method, headers, expires_in}
  *   PUT  <预签名 url>                              → {part_number, etag}
  *   POST /v1/demo/files/multipart/:id/complete    → FileRecord
@@ -61,8 +61,9 @@ export interface MultipartUploadResult {
 
 /**
  * 创建会话时后端以 HTTP 409 + "content already exists" 表示同内容已存在
- * （filestore.ErrContentExists）。页面捕获该错误后走 check-exist 秒传复用，
- * 而不是把 409 当作失败展示。
+ * （filestore.ErrContentExists）。golib v1.43.5 起没有公开的 HTTP 秒传路由
+ * （exists-by-hash 只回 exists），页面捕获该错误后回退到普通上传 POST /files，
+ * 由服务端按 content_hash 复用已有 blob 并新建一条逻辑文件。
  */
 export class MultipartContentExistsError extends Error {
   readonly contentHash: string

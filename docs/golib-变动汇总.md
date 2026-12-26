@@ -734,3 +734,92 @@ ALTER TABLE core_setting RENAME COLUMN group_name TO `group`;
 | 起服务反证 | 同一份配置把 `dsn:` 改回 `url:`，启动即 `panic: server init failed, error: init db failed: ... match dialector failed: no registered dialector matches dsn` |
 
 > 冒烟结束后已删除临时库与临时配置，`demo` 库未受影响。
+
+## 十四、v1.41.2 → v1.43.5 升级记录：filestore 逻辑文件/物理内容分离 + ginupload 契约变更（破坏性变更）
+
+升级目标：`github.com/morehao/golib` v1.41.2 → **v1.43.5**（PR #185–#193）。
+中段版本（v1.41.3、v1.42.0、v1.43.0–v1.43.4）对本仓库无破坏性影响（lifecycle 信号退出修复、日志控制/事务复用、
+请求与任务上下文、MQ 内部日志下沉、KB 租户插件注册冲突修复、OTLP 导出续导、filestore 预签名直传两个纯加法 API），
+本仓未逐条适配（未引入其中的新能力）；**本仓库的适配集中在 v1.43.5（#193）的 filestore / ginupload 破坏性改名**。
+
+### 14.1 golib 侧变更（v1.43.5，#193）
+
+**filestore Go API 改名**
+
+| 旧（≤ v1.43.4） | 新（v1.43.5） |
+|---|---|
+| `filestore.FileStore` | `filestore.Store` |
+| `filestore.FileDetail` | `filestore.File` |
+| `FileDetail.FileUploadID` | `File.ID` |
+| `FileDetail.FileID` | `File.BlobID` |
+| `FileDetail.UploadID` | `File.MultipartUploadID` |
+| `UploadAndRecord`（`UploadAndRecordRequest`） | `Upload`（`UploadRequest`，新增 `ContentHash` 必填） |
+| `GetFile` / `DeleteFile` | `Get` / `Delete` |
+| `CheckExist` | `FindByHash` / `ExistsByHash` |
+| `PresignGetFileURL` | `PresignGet` |
+| `PresignPutUploadURL(ctx,bucket,key,ttl)` | `PresignPut(ctx,bucket,key,WithExpires(ttl))` |
+| `InitMultipartUpload` | `CreateMultipartUpload` |
+| 包级单例 `filestore.Get()` | `filestore.Default()` |
+
+**数据库表改名（filestore 拥有，启动时 AutoMigrate）**
+
+- 旧 `core_file` → **`core_file_blob`**（物理内容：content_hash / size / storage_uri）；旧 `core_file_upload` → **`core_file`**（逻辑文件：file_id / name / status / scene）。
+- `core_file.file_id` → `blob_id`，`core_file.upload_id` → `multipart_upload_id`。
+- 索引改名：`uk_app_app_hash` → `uk_app_content_hash`；`idx_core_file_upload_*` → `idx_core_file_*`。
+- 一次性迁移脚本见 golib `filestore/migrations/postgres.sql`：先 `core_file`→`core_file_blob`，再 `core_file_upload`→`core_file`，再改列名与索引名。`filestore.Migrate` 不自动转换旧表（遇到旧 schema 会报 `legacy or mixed schema`）。
+
+**ginupload HTTP 契约变更（本仓库对外暴露的文件接口）**
+
+- `POST /files/check-exist` → **`POST /files/exists-by-hash`**，响应 **只 `{exists: bool}`**，不再返回 file 详情。
+- 分片上传会话（`POST /files/multipart`）响应 JSON 字段 `upload_id` → **`multipart_upload_id`**（`file_id` 仍为逻辑文件 ID）。
+- 文件详情（`GET /files/{id}`）新增 `multipart_upload_id` 字段（原 `upload_id` 改名）；`file_id` 语义不变。
+- 没有公开的 HTTP 秒传路由：`ExistsByHash` 只表示「内容存在」；复用需服务端调 `filestore.UploadByHash`（须有授权上下文）。
+
+### 14.2 本仓库适配点（ark-go-starter）
+
+| 文件 | 改动 |
+|---|---|
+| `apps/api/go.mod` / `pkg/go.mod` 及两个 `go.sum` | golib `v1.41.2` → `v1.43.5`（`go get` + `go mod tidy`；无其它传递依赖变化） |
+| `apps/api/internal/router/router.go` | `ginupload.Register(v1RouterGroup, filestore.Get())` → `filestore.Default()` |
+| `apps/api/docs/demo_docs.go` | `make swag APP=demo` 重新生成：`/files/check-exist` → `/files/exists-by-hash`、`checkExist{Request,Response}` → `existsByHash{Request,Response}`、`upload_id` → `multipart_upload_id`（顺带补齐自 v1.36.3 起未重生成的 swagger 漂移） |
+| `apps/api/e2e/files_e2e_test.go` | 路由与响应断言按新契约（exists-by-hash 只断言 `exists`，不得出现 `file`）；`fileDetailResp.UploadID`→`MultipartUploadID`；清理 SQL 按新表/列（先 `core_file` 按 `blob_id` 反查 `core_file_blob.content_hash`，再删 blob）。`TestFileCheckExistContract` → `TestFileExistsByHashContract`（并断言同内容重复上传成功且得到新 file_id） |
+| `packages/types/src/index.ts` | `CheckExistResp` → `ExistsByHashResp{ exists: boolean }`（去掉 `file`）；`FileDetail.upload_id` → `multipart_upload_id` |
+| `packages/api/src/index.ts` | `checkFileExists` → `existsByHash`（`POST /demo/files/exists-by-hash`）；`MultipartCreateResp.upload_id` → `multipart_upload_id` |
+| `apps/web/src/pages/Files/index.tsx` | 去掉「check-exist 命中 → 秒传复用」；小文件直接普通上传（服务端按 content_hash 复用 blob、新建逻辑文件）；分片 create 409（同内容已存在）→ 回退普通上传（`uploadFile`）拿新 file_id；详情展示 `multipart_upload_id` |
+| `apps/web/src/pages/Files/multipart.ts` | 注释按新契约（multipart_upload_id；409 改为回退普通上传） |
+| `tests/e2e/support/api.ts` | `checkFileExists` → `existsByHash`（只回 `{exists}`）；`FileDetailRec.upload_id` → `multipart_upload_id`；`FileExistFile` → `FileRecordRec` |
+| `tests/e2e/specs/files-upload.spec.ts` / `files-capabilities.spec.ts` | 秒传探测用例改写为 exists-by-hash 契约 + 重复上传新建逻辑文件；`upload_id` 类型改 `multipart_upload_id` |
+| `tests/e2e/golden/collect.sh`、`a4_golden.json` | 采集点 `POST /files/check-exist` → `/files/exists-by-hash`；负例 message 的 struct 名 `checkExistRequest` → `existsByHashRequest` |
+| `docs/agents/golib.md` | golib 版本 `v1.41.2` → `v1.43.5` |
+| `scripts/sql/table_init.sql` | 仅注释：`core_file、core_file_upload` → `core_file、core_file_blob`（由 filestore AutoMigrate 创建） |
+
+### 14.3 前端「秒传」如何适配（决定）
+
+golib v1.43.5 起 `exists-by-hash` 只回 `{exists}`，且**没有公开的 HTTP 秒传路由**（复用需 `UploadByHash` + 授权）。
+本仓库原逻辑在命中后直接用响应里的 `file` 记录（旧 `check-exist` 返回）当上传结果，这条路径已不存在。决定：
+
+1. **不再做「探测 → 直接复用某 file_id」**：删除 `checkFileExists` 探测分支（`checkFileExists` API 封装改成 `existsByHash` 保留，供查重语义使用）。
+2. **小文件**：直接 `POST /files`（带真实 SHA-256）。新语义下 `Store.Upload` 会先按 content_hash 命中已有 blob → 复用 blob、新建一条逻辑文件并返回新 file_id，
+   等于「同内容不重复存对象」仍然成立（不需要 HTTP 秒传路由）。
+3. **大文件（分片）**：`CreateMultipartUpload` 对已存在内容仍返回 409（`ErrContentExists`）。捕获 `MultipartContentExistsError` 后**回退到普通上传
+   `POST /files`**（同 content_hash → 服务端复用 blob 并新建逻辑文件），而不是原「用 check-exist 的 file 记录秒传复用」。
+4. 详情区 `upload_id` → `multipart_upload_id`（新字段名）。
+
+### 14.4 验证
+
+| 项 | 结果 |
+|----|----|
+| `go build ./pkg/... ./apps/api/...` | 通过 |
+| `go vet`（含 `-tags=e2e` / `-tags=integration`） | 通过 |
+| `make build APP=demo` | 通过 |
+| `make test APP=demo`（单元，无 DB） | 通过 |
+| `make lint` | 两模块 0 issues |
+| e2e（`-tags=e2e ./apps/api/e2e/...`） | 全量通过（先在按 golib `migrations/postgres.sql` 迁移的副本上，后在迁移后的 `demo` 库上） |
+| 集成（`-tags=integration ./apps/api/... ./pkg/...`） | 通过 |
+| `bash tests/e2e/golden/collect.sh --check` | 0 差异（重录后） |
+| `make contracts-verify` | 全部通过 |
+| 前端 `pnpm typecheck` / `pnpm lint` / `pnpm build` | 通过（lint 仅既有 warning） |
+
+> 升级已有部署库：按 golib `filestore/migrations/postgres.sql` 先做表改名再启动（`filestore.Migrate` 不自动转换旧表，遇到旧 schema 会 panic
+> `filestore.Migrate: legacy or mixed schema`）。本地 `demo` 库已按该脚本迁移（迁移前整库备份为 `demo_bak_pre_1435`，验证后可用后删除）；
+> 另：旧库残留早期版本的 `uk_content_hash` 唯一索引（golib 迁移脚本未列，`AutoMigrate` 不删它）；全单租户（未开 WithAppScope）下无实际冲突，跨 app 场景按需手工 `DROP INDEX`。

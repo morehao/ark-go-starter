@@ -23,22 +23,21 @@ type fileRecordResp struct {
 
 // fileDetailResp 是文件详情契约（对齐 ginupload.fileDetailResponse）。
 type fileDetailResp struct {
-	FileID      string `json:"file_id"`
-	ContentHash string `json:"content_hash"`
-	Name        string `json:"name"`
-	Size        int64  `json:"size"`
-	MimeType    string `json:"mime_type"`
-	StorageURI  string `json:"storage_uri"`
-	UploadID    string `json:"upload_id"`
-	Status      string `json:"status"`
-	CreatedAt   string `json:"created_at"`
-	UpdatedAt   string `json:"updated_at"`
+	FileID            string `json:"file_id"`
+	ContentHash       string `json:"content_hash"`
+	Name              string `json:"name"`
+	Size              int64  `json:"size"`
+	MimeType          string `json:"mime_type"`
+	StorageURI        string `json:"storage_uri"`
+	MultipartUploadID string `json:"multipart_upload_id"`
+	Status            string `json:"status"`
+	CreatedAt         string `json:"created_at"`
+	UpdatedAt         string `json:"updated_at"`
 }
 
-// checkExistResp 是内容去重检查响应。
-type checkExistResp struct {
-	Exists bool            `json:"exists"`
-	File   *fileRecordResp `json:"file"`
+// existsByHashResp 是内容哈希查重响应：新契约只返回 exists，不再附带文件详情。
+type existsByHashResp struct {
+	Exists bool `json:"exists"`
 }
 
 // presignResp 是预签名 URL 响应。
@@ -66,15 +65,17 @@ func uploadE2EFile(t *testing.T, baseURL, tag string, content []byte) (fileID, f
 	// 清理只走直连库：t.Cleanup 在用例返回（含 defer shutdown 关闭服务）之后才执行，
 	// 此时再发 HTTP 请求会打到已关闭的端口。需要回收存储对象的用例在用例体内显式调 DELETE 接口。
 	t.Cleanup(func() {
-		dbExec(t, `DELETE FROM core_file_upload WHERE file_id IN (SELECT id FROM core_file WHERE content_hash = ?)`, contentHash)
-		dbExec(t, `DELETE FROM core_file WHERE content_hash = ?`, contentHash)
+		// 新模型：core_file 是逻辑文件（blob_id 指向 core_file_blob 物理内容），
+		// 按 content_hash 从 blob 反查、先删逻辑文件再删 blob 物理记录。
+		dbExec(t, `DELETE FROM core_file WHERE blob_id IN (SELECT id FROM core_file_blob WHERE content_hash = ?)`, contentHash)
+		dbExec(t, `DELETE FROM core_file_blob WHERE content_hash = ?`, contentHash)
 	})
 	return record.FileID, fileName, contentHash
 }
 
 // TestFileFlowOverHTTP 覆盖文件服务完整链路：
 // 上传（正确 content_hash）→ 详情 → serve 内容一致 → presign-url → redirect →
-// check-exist 命中（file 字段完整）→ 删除 → 删除后 check-exist 未命中。
+// exists-by-hash 命中（只返回 exists）→ 删除 → 删除后 exists-by-hash 未命中。
 func TestFileFlowOverHTTP(t *testing.T) {
 	baseURL, shutdown := startServer(t)
 	defer shutdown()
@@ -120,25 +121,23 @@ func TestFileFlowOverHTTP(t *testing.T) {
 	assert.NotEmpty(t, location)
 	assert.Contains(t, location, "token=", "Location 应是带签名的下载地址")
 
-	// 5) check-exist：按内容哈希命中；file 字段的完整性单独在
-	// TestFileCheckExistContract 里严格断言（当前 golib 该字段不完整，见那边的 Skip 说明）。
-	checkResp := doJSON(t, baseURL, http.MethodPost, "/v1/demo/files/check-exist", nil,
+	// 5) exists-by-hash：按内容哈希命中，响应只含 exists（新契约不再返回文件详情）。
+	checkResp := doJSON(t, baseURL, http.MethodPost, "/v1/demo/files/exists-by-hash", nil,
 		map[string]any{"content_hash": contentHash})
 	require.Equal(t, 0, checkResp.Code, checkResp.Msg)
-	var existed checkExistResp
+	var existed existsByHashResp
 	require.NoError(t, json.Unmarshal(checkResp.Data, &existed))
 	require.True(t, existed.Exists, "同 content_hash 应命中")
-	require.NotNil(t, existed.File, "命中时应返回文件记录")
+	assert.NotContains(t, string(checkResp.Data), `"file"`, "新契约只返回 exists，不再附带 file")
 
-	// 6) 删除：接口成功，再次 check-exist 应未命中（内容引用被回收）。
+	// 6) 删除：接口成功，再次 exists-by-hash 应未命中（内容引用被回收）。
 	require.Equal(t, 0, doJSON(t, baseURL, http.MethodDelete, "/v1/demo/files/"+fileID, nil, nil).Code)
-	checkAgain := doJSON(t, baseURL, http.MethodPost, "/v1/demo/files/check-exist", nil,
+	checkAgain := doJSON(t, baseURL, http.MethodPost, "/v1/demo/files/exists-by-hash", nil,
 		map[string]any{"content_hash": contentHash})
 	require.Equal(t, 0, checkAgain.Code, checkAgain.Msg)
-	var gone checkExistResp
+	var gone existsByHashResp
 	require.NoError(t, json.Unmarshal(checkAgain.Data, &gone))
 	assert.False(t, gone.Exists, "删除后同哈希不应再命中")
-	assert.Nil(t, gone.File, "未命中时不应返回 file 字段")
 }
 
 // TestFileNegativeOverHTTP 覆盖文件服务的反例：缺 content_hash、内容哈希与内容不一致、
@@ -169,16 +168,16 @@ func TestFileNegativeOverHTTP(t *testing.T) {
 		assert.NotEqual(t, 0, resp.Code, "缺 file part 应返回业务错误")
 	})
 
-	t.Run("check_exist_missing_hash_rejected", func(t *testing.T) {
-		resp := doError(t, baseURL, http.MethodPost, "/v1/demo/files/check-exist", nil, map[string]any{})
+	t.Run("exists_by_hash_missing_hash_rejected", func(t *testing.T) {
+		resp := doError(t, baseURL, http.MethodPost, "/v1/demo/files/exists-by-hash", nil, map[string]any{})
 		assert.NotEqual(t, 0, resp.Code, "缺 content_hash 应在绑定阶段被拒")
 	})
 
-	t.Run("check_exist_unknown_hash_not_found", func(t *testing.T) {
-		resp := doJSON(t, baseURL, http.MethodPost, "/v1/demo/files/check-exist", nil,
+	t.Run("exists_by_hash_unknown_hash_not_found", func(t *testing.T) {
+		resp := doJSON(t, baseURL, http.MethodPost, "/v1/demo/files/exists-by-hash", nil,
 			map[string]any{"content_hash": sha256Hex([]byte(uniqueTag()))})
 		require.Equal(t, 0, resp.Code, resp.Msg)
-		var out checkExistResp
+		var out existsByHashResp
 		require.NoError(t, json.Unmarshal(resp.Data, &out))
 		assert.False(t, out.Exists)
 	})
@@ -262,33 +261,37 @@ func fetchNoRedirect(t *testing.T, rawURL string) (int, http.Header, []byte) {
 	return resp.StatusCode, resp.Header, body
 }
 
-// TestFileCheckExistContract 断言 check-exist 命中时返回的 file 记录字段完整
-// （file_id / name / status 与上传记录一致）。
+// TestFileExistsByHashContract 断言 exists-by-hash 的新契约：命中只返回 {exists}，
+// 不再返回文件记录（旧 check-exist 的 file 字段已随 golib v1.43.5 删除）。
 //
-// 背景：golib v1.34.0 的 CheckExist 只填 FileDetail.FileID，而 ginupload 的
-// toFileRecordResp 读 FileUploadID/Name/MimeType/Status，导致 file 对象字段全空；
-// v1.34.1 起 CheckExist 会回查最近一次 completed 上传记录并填全字段，本用例随之转为严格校验。
-func TestFileCheckExistContract(t *testing.T) {
+// 新语义下哈希命中只表示「内容已存在」，复用必须走 filestore.UploadByHash（无公开 HTTP 路由）。
+// 重复上传同一内容会创建独立的逻辑文件（新 file_id）、共享同一 core_file_blob。
+func TestFileExistsByHashContract(t *testing.T) {
 	baseURL, shutdown := startServer(t)
 	defer shutdown()
 
 	tag := uniqueTag()
-	content := []byte("e2e-check-exist-" + tag)
-	fileID, fileName, contentHash := uploadE2EFile(t, baseURL, tag, content)
+	content := []byte("e2e-exists-by-hash-" + tag)
+	fileID, _, contentHash := uploadE2EFile(t, baseURL, tag, content)
 
-	resp := doJSON(t, baseURL, http.MethodPost, "/v1/demo/files/check-exist", nil,
+	resp := doJSON(t, baseURL, http.MethodPost, "/v1/demo/files/exists-by-hash", nil,
 		map[string]any{"content_hash": contentHash})
 	require.Equal(t, 0, resp.Code, resp.Msg)
-	var out checkExistResp
+	var out existsByHashResp
 	require.NoError(t, json.Unmarshal(resp.Data, &out))
 	require.True(t, out.Exists, "同 content_hash 应命中")
-	require.NotNil(t, out.File, "命中时应返回文件记录")
+	assert.NotContains(t, string(resp.Data), `"file"`, "新契约只返回 exists，不再返回文件记录")
+
+	// 重复上传同一内容：重新走 POST /files 仍成功，拿到新的逻辑文件 ID（共享 blob，不重复存内容）。
+	dupResp := doMultipartUpload(t, baseURL, "/v1/demo/files",
+		map[string]string{"content_hash": contentHash}, "file", tag+"-dup.txt", content)
+	require.Equal(t, 0, dupResp.Code, "同内容重复上传应成功（新建逻辑文件、共享 blob）: %s", dupResp.Msg)
+	var dup fileRecordResp
+	require.NoError(t, json.Unmarshal(dupResp.Data, &dup))
+	require.NotEmpty(t, dup.FileID)
+	assert.NotEqual(t, fileID, dup.FileID, "重复上传应创建新的逻辑文件 ID")
 
 	// 用例体内显式删除，回收存储对象（cleanup 只兜底清库，且 t.Cleanup 晚于 shutdown）。
 	require.Equal(t, 0, doJSON(t, baseURL, http.MethodDelete, "/v1/demo/files/"+fileID, nil, nil).Code)
-
-	assert.Equal(t, fileID, out.File.FileID, "file_id 应等于上传返回的文件ID")
-	assert.Equal(t, fileName, out.File.Name, "name 应与上传文件名一致")
-	assert.Equal(t, "completed", out.File.Status, "status 应为 completed")
-	assert.NotEmpty(t, out.File.MimeType, "mime_type 不应为空")
+	require.Equal(t, 0, doJSON(t, baseURL, http.MethodDelete, "/v1/demo/files/"+dup.FileID, nil, nil).Code)
 }

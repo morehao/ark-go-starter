@@ -331,23 +331,14 @@ export async function deleteFile(id: string): Promise<void> {
   await call<unknown>('DELETE', `/v1/demo/files/${id}`)
 }
 
-/** 秒传探测返回的文件记录（golib v1.34.1 起 exists=true 时返回完整字段）。 */
-export interface FileExistFile {
-  file_id: string
-  name: string
-  mime_type: string
-  status: string
-}
-
-/** 按内容哈希检查是否已存在（秒传探测）。 */
-export async function checkFileExists(
-  contentHash: string,
-): Promise<{ exists: boolean; file?: FileExistFile }> {
-  return callOK<{ exists: boolean; file?: FileExistFile }>(
-    'POST',
-    '/v1/demo/files/check-exist',
-    { content_hash: contentHash },
-  )
+/**
+ * 按内容哈希查重（golib v1.43.5 起 `POST /files/check-exist` 改名 exists-by-hash）。
+ * 响应只有 { exists }：命中只代表内容已存在，不再返回文件记录（无 HTTP 秒传路由）。
+ */
+export async function existsByHash(contentHash: string): Promise<{ exists: boolean }> {
+  return callOK<{ exists: boolean }>('POST', '/v1/demo/files/exists-by-hash', {
+    content_hash: contentHash,
+  })
 }
 
 /** 直接拉取文件内容（/serve 直出）：返回状态码、Content-Type 与文本内容。 */
@@ -370,7 +361,7 @@ export interface FileDetailRec {
   size: number
   mime_type: string
   storage_uri: string
-  upload_id?: string
+  multipart_upload_id?: string
   status: string
   created_at: string
   updated_at: string
@@ -433,12 +424,20 @@ export async function redirectFileByQuery(
   return { status: resp.status, location: resp.headers.get('location') ?? '' }
 }
 
+/** 上传接口返回的文件记录（对齐 ginupload.fileRecordResponse）。 */
+export interface FileRecordRec {
+  file_id: string
+  name: string
+  mime_type: string
+  status: string
+}
+
 /** 通过 REST 直接上传一份文本文件（multipart），返回文件记录；用于造数。 */
 export async function uploadFileDirect(
   name: string,
   content: Buffer,
   contentHash: string,
-): Promise<FileExistFile> {
+): Promise<FileRecordRec> {
   const form = new FormData()
   // 用 Uint8Array 视图构造 Blob，避免 Node Buffer<ArrayBufferLike> 与 BlobPart 的类型不兼容
   form.append('file', new Blob([new Uint8Array(content)]), name)
@@ -446,7 +445,7 @@ export async function uploadFileDirect(
   const resp = await fetch(`${API_BASE}/v1/demo/files`, { method: 'POST', body: form })
   const text = await resp.text()
   if (!resp.ok) throw new Error(`upload -> HTTP ${resp.status}: ${text}`)
-  const body = JSON.parse(text) as ApiResp<FileExistFile>
+  const body = JSON.parse(text) as ApiResp<FileRecordRec>
   if (body.code !== 0) throw new Error(`upload -> code=${body.code}: ${body.msg}`)
   return body.data
 }

@@ -13,7 +13,6 @@ import {
 } from 'antd'
 import { PageContainer, tokens } from '@ark-go-starter/ui'
 import {
-  checkFileExists,
   deleteFile,
   getFileDetail,
   serveFileURL,
@@ -125,10 +124,14 @@ export default function FilesPage() {
   }
 
   // customRequest：接管 antd Upload 的上传流程。
-  // - 小文件（≤ 8 MiB）：先算摘要 → 上传前 check-exist 探测秒传 → 命中则直接复用；
-  //   未命中才走普通上传（服务端流式落盘）；
+  // - 小文件（≤ 8 MiB）：先算摘要 → 普通上传（服务端流式落盘）；
   // - 大文件（> 8 MiB）：走 multipart 分片上传，摘要增量计算、分片逐片直传，
-  //   避免 crypto.subtle 把整个文件读进内存（见 ./multipart.ts，内部已含 409→秒传复用）。
+  //   避免 crypto.subtle 把整个文件读进内存（见 ./multipart.ts）。
+  //
+  // golib v1.43.5 起没有公开的 HTTP 秒传路由：`POST /files/exists-by-hash` 只回
+  // {exists}，命中不代表可以复用某个 file_id。因此这里不再做「秒传探测 → 直接复用」：
+  // 普通上传会由服务端按 content_hash 自动复用已有 blob 并新建一条逻辑文件；
+  // 分片会话创建返回 409（同内容已存在）时，回退到普通上传拿新 file_id。
   const customRequest: UploadProps['customRequest'] = async (options) => {
     const file = options.file as File
     setUploading(true)
@@ -136,36 +139,26 @@ export default function FilesPage() {
     try {
       let uploadedRecord: FileRecord
       if (file.size > MULTIPART_THRESHOLD_BYTES) {
-        const result = await uploadMultipartFile(file, handleMultipartProgress)
-        uploadedRecord = result.file
-        message.success(`上传成功（分片上传 ${result.partsTotal} 片）`)
-      } else {
-        // 小文件先算摘要（原本上传也需要它），先做 check-exist 秒传探测，命中则不再上传
-        const hash = await sha256Hex(file)
-        const exist = await checkFileExists(hash).catch(() => null)
-        if (exist?.exists && exist.file) {
-          uploadedRecord = exist.file
-          message.success('上传成功')
-          message.info('内容已存在，已秒传复用')
-        } else {
-          uploadedRecord = await uploadFile(file, hash)
-          message.success('上传成功')
+        try {
+          const result = await uploadMultipartFile(file, handleMultipartProgress)
+          uploadedRecord = result.file
+          message.success(`上传成功（分片上传 ${result.partsTotal} 片）`)
+        } catch (e) {
+          if (!(e instanceof MultipartContentExistsError)) throw e
+          // 创建分片会话返回 409：同 content_hash 的内容已存在。没有 HTTP 秒传路由可复用，
+          // 改走普通上传 POST /files —— 服务端复用已有 blob、新建一条逻辑文件并返回新 file_id。
+          uploadedRecord = await uploadFile(file, e.contentHash)
+          message.success('上传成功（内容已存在，已复用已有内容）')
         }
+      } else {
+        const hash = await sha256Hex(file)
+        uploadedRecord = await uploadFile(file, hash)
+        message.success('上传成功')
       }
       // 上传成功后自动拉取完整详情填充详情区（详情失败时用上传返回的窄记录兜底回调）
       const full = await loadDetail(uploadedRecord.file_id, true)
       options.onSuccess?.(full ?? uploadedRecord, undefined as never)
     } catch (e) {
-      if (e instanceof MultipartContentExistsError) {
-        // 同内容已存在（创建会话返回 409）：无需重新上传，直接复用已有记录（秒传）
-        const existing = await checkFileExists(e.contentHash).catch(() => null)
-        if (existing?.exists && existing.file) {
-          message.info('内容已存在，已秒传复用已有文件')
-          await loadDetail(existing.file.file_id, true)
-          options.onSuccess?.(existing.file, undefined as never)
-          return
-        }
-      }
       message.error(localizeError(e, '上传失败，请检查后端是否可用'))
       options.onError?.(e instanceof Error ? e : new Error('上传失败'))
     } finally {
@@ -234,7 +227,7 @@ export default function FilesPage() {
           <p style={{ margin: 0, color: tokens.textSecondary, fontSize: 28, lineHeight: 1 }}>⬆</p>
           <p style={{ margin: '8px 0 0', color: tokens.text }}>点击或拖拽文件到此处上传</p>
           <p style={{ margin: '4px 0 0', color: tokens.textPlaceholder, fontSize: tokens.fontSizeTag }}>
-            单文件上传；超过 8 MB 自动切换分片上传；同内容文件自动秒传复用
+            单文件上传；超过 8 MB 自动切换分片上传；同内容文件自动复用已有内容
           </p>
         </Upload.Dragger>
 
@@ -288,9 +281,9 @@ export default function FilesPage() {
                 </span>
               </Tooltip>
             </Descriptions.Item>
-            {detail.upload_id ? (
+            {detail.multipart_upload_id ? (
               <Descriptions.Item label="上传会话 ID">
-                <span style={monoStyle}>{detail.upload_id}</span>
+                <span style={monoStyle}>{detail.multipart_upload_id}</span>
               </Descriptions.Item>
             ) : null}
             <Descriptions.Item label="状态">{renderStatus(detail.status)}</Descriptions.Item>

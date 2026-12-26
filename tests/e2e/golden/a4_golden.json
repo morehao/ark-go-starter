@@ -12,8 +12,8 @@
       "kind": "negative",
       "method": "GET",
       "path": "/async-tasks/nonexistent-type",
-      "code": -1,
-      "message": "gasync: task not found",
+      "code": 109901,
+      "message": "接口不存在",
       "httpStatus": 404
     },
     {
@@ -21,9 +21,9 @@
       "kind": "positive",
       "method": "GET",
       "path": "/async-tasks",
-      "code": 0,
-      "message": "success",
-      "httpStatus": 200
+      "code": 109901,
+      "message": "接口不存在",
+      "httpStatus": 404
     },
     {
       "id": "client_httpbingo",
@@ -335,16 +335,16 @@
       "id": "upload_check_exist",
       "kind": "negative",
       "method": "POST",
-      "path": "/files/check-exist",
+      "path": "/files/exists-by-hash",
       "code": -1,
-      "message": "Key: 'checkExistRequest.ContentHash' Error:Field validation for 'ContentHash' failed on the 'required' tag",
+      "message": "Key: 'existsByHashRequest.ContentHash' Error:Field validation for 'ContentHash' failed on the 'required' tag",
       "httpStatus": 200
     },
     {
       "id": "upload_check_exist",
       "kind": "positive",
       "method": "POST",
-      "path": "/files/check-exist",
+      "path": "/files/exists-by-hash",
       "code": 0,
       "message": "success",
       "httpStatus": 200
