@@ -19,7 +19,7 @@ import type {
   DictTypeCreateReq,
   DictTypeListResult,
   DictTypeUpdateReq,
-  CheckExistResp,
+  ExistsByHashResp,
   FileDetail,
   FileRecord,
   ListPartsResp,
@@ -578,8 +578,8 @@ export interface MultipartCreateReq {
 export interface MultipartCreateResp {
   // 文件 ID；parts/complete/abort 的路径参数都用它
   file_id: string
-  // 存储侧上传会话 ID（local 驱动为分片目录名，仅诊断用）
-  upload_id: string
+  // 上传会话 ID（golib v1.43.5 起字段名 multipart_upload_id；local 驱动为分片目录名，仅诊断用）
+  multipart_upload_id: string
 }
 
 /** 单个分片信息：complete 时回传，etag 来自分片 PUT 的响应 */
@@ -637,10 +637,15 @@ export function abortMultipartUpload(fileID: string) {
   })
 }
 
-/** 按内容哈希检查文件是否已存在（秒传探测） POST /demo/files/check-exist */
-export function checkFileExists(contentHash: string) {
-  return request<CheckExistResp>({
-    url: '/demo/files/check-exist',
+/**
+ * 按内容哈希查重 POST /demo/files/exists-by-hash（原 /files/check-exist，golib v1.43.5 起改名）。
+ *
+ * 响应只含 { exists }，不再返回文件详情：命中只代表「内容已存在」，golib 没有公开的
+ * HTTP 秒传路由（复用需要 UploadByHash 授权），因此不能凭它直接复用某个 file_id。
+ */
+export function existsByHash(contentHash: string) {
+  return request<ExistsByHashResp>({
+    url: '/demo/files/exists-by-hash',
     method: 'post',
     data: { content_hash: contentHash },
   })

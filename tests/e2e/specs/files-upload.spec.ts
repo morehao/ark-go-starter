@@ -1,9 +1,9 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { test, expect } from '../fixtures/base'
-import { API_BASE, deleteFile, checkFileExists, serveFile } from '../support/api'
+import { API_BASE, deleteFile, existsByHash, serveFile } from '../support/api'
 
 /**
- * 文件上传页 · 全流程（上传 → 展示文件信息 → 下载 → 删除，含重名/秒传探测）。
+ * 文件上传页 · 全流程（上传 → 展示文件信息 → 下载 → 删除，含重名与 exists-by-hash 查重）。
  *
  * 回归重点：后端 POST /v1/demo/files 的 content_hash 是必填（ginupload.UploadRequest 上
  * binding:"required"，且 64 位 hex 会与内容校验），前端必须先算 SHA-256 再上传，
@@ -25,7 +25,7 @@ interface UploadResp {
   data?: { file_id?: string; name?: string; mime_type?: string; status?: string }
 }
 
-/** 计算内容 sha256（与页面 sha256Hex 等价），用于 check-exist 断言。 */
+/** 计算内容 sha256（与页面 sha256Hex 等价），用于 exists-by-hash 断言。 */
 function sha256Hex(content: string): string {
   return createHash('sha256').update(content).digest('hex')
 }
@@ -70,8 +70,8 @@ async function uploadViaUI(
   const [uploadResp] = await Promise.all([
     page.waitForResponse((r) => {
       // 精确匹配普通上传端点 POST /v1/demo/files（pathname 恰好以 /v1/demo/files 结尾）。
-      // 注意：页面在小文件上传前会先发 POST /v1/demo/files/check-exist 做秒传探测，
-      // 二者 URL 都含 /v1/demo/files；若用 includes() 会把 check-exist 响应误当上传响应。
+      // 注意：页面也可能调用 POST /v1/demo/files/exists-by-hash 等子资源，二者 URL 都含
+      // /v1/demo/files；若用 includes() 会误把它们当上传响应，必须按 path 精确匹配。
       const path = new URL(r.url()).pathname
       return r.request().method() === 'POST' && path.endsWith('/v1/demo/files')
     }),
@@ -177,33 +177,34 @@ test.describe('文件上传 · 全流程', () => {
     expect(servedSecond.text).toBe(secondContent)
   })
 
-  test('秒传探测：check-exist 命中已上传内容哈希', async ({ page }) => {
+  test('exists-by-hash：命中只返回 exists（无 file 详情、无 HTTP 秒传路由）', async ({ page }) => {
     const fileName = `${FILE_PREFIX}-exist-${Date.now()}.txt`
-    const content = `check-exist payload ${Date.now()}\n`
+    const content = `exists-by-hash payload ${Date.now()}\n`
     const hash = sha256Hex(content)
 
     await gotoFiles(page)
-    // 上传前：该内容尚不存在，且不返回文件记录
-    const before = await checkFileExists(hash)
+    // 上传前：该内容尚不存在
+    const before = await existsByHash(hash)
     expect(before.exists).toBe(false)
-    expect(before.file).toBeFalsy()
+    expect(Object.keys(before)).toEqual(['exists'])
 
     const body = await uploadViaUI(page, fileName, content)
     const fileID = body.data?.file_id
     expect(fileID).toBeTruthy()
     uploadedFileIDs.push(fileID!)
 
-    // 上传后：同一内容哈希命中去重索引，且返回可用的文件记录
-    // （golib v1.34.0 曾返回空 file 对象，v1.34.1 修复为完整 file_id/name/mime/status）
-    const after = await checkFileExists(hash)
+    // 上传后：同一内容哈希命中，但新契约只返回 {exists}，不再返回可复用的文件记录
+    const after = await existsByHash(hash)
     expect(after.exists).toBe(true)
-    expect(after.file, 'exists=true 时必须返回文件记录').toBeTruthy()
-    expect(after.file?.file_id, '秒传记录必须带可用 file_id').toBeTruthy()
-    expect(after.file?.name).toBe(fileName)
-    expect(after.file?.mime_type).toBe('text/plain')
-    expect(after.file?.status).toBe('completed')
-    // 秒传拿到的 id 必须真的能下载同一份内容
-    const served = await serveFile(after.file!.file_id)
+    expect(Object.keys(after)).toEqual(['exists'])
+
+    // 同内容再次上传仍然成功：服务端按 content_hash 复用已有 blob、新建一条逻辑文件（新 file_id）
+    const second = await uploadViaUI(page, fileName, content)
+    const secondID = second.data?.file_id
+    expect(secondID, '同内容再次上传应返回新的 file_id').toBeTruthy()
+    expect(secondID).not.toBe(fileID)
+    uploadedFileIDs.push(secondID!)
+    const served = await serveFile(secondID!)
     expect(served.status).toBe(200)
     expect(served.text).toBe(content)
   })
@@ -252,11 +253,12 @@ test.describe('文件上传 · 全流程', () => {
     const createBody = (await (await createRespPromise).json()) as {
       code: number
       msg: string
-      data?: { file_id?: string; upload_id?: string }
+      data?: { file_id?: string; multipart_upload_id?: string }
     }
     expect(createBody.code, `创建分片会话失败：${createBody.msg}`).toBe(0)
     const fileID = createBody.data?.file_id
     expect(fileID, '创建会话必须返回 file_id').toBeTruthy()
+    expect(createBody.data?.multipart_upload_id, '创建会话必须返回 multipart_upload_id').toBeTruthy()
     uploadedFileIDs.push(fileID!)
 
     // ② 两片预签名：都返回可直传的 PUT 地址

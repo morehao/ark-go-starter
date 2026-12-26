@@ -149,7 +149,7 @@ test.describe('文件服务 · 完整路由能力', () => {
     const createBody = (await createResp.json()) as {
       code: number
       msg: string
-      data?: { file_id?: string; upload_id?: string }
+      data?: { file_id?: string; multipart_upload_id?: string }
     }
     expect(createBody.code, `创建分片会话失败：${createBody.msg}`).toBe(0)
     const fileID = createBody.data?.file_id

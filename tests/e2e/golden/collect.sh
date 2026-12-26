@@ -228,9 +228,9 @@ hit GET "/cron-tasks/nonexistent-id" "" cron negative             # 404 task not
 hit GET "/async-tasks" "" async positive
 hit GET "/async-tasks/nonexistent-type" "" async negative         # 404 task not found
 
-# 19) POST /v1/demo/files/check-exist （upload 模块代表：按内容哈希去重检查）
-hit POST "/files/check-exist" '{"content_hash":"a4golden-probe-hash"}' upload_check_exist positive
-hit POST "/files/check-exist" '{}' upload_check_exist negative        # 缺 content_hash
+# 19) POST /v1/demo/files/exists-by-hash （upload 模块代表：按内容哈希去重检查）
+hit POST "/files/exists-by-hash" '{"content_hash":"a4golden-probe-hash"}' upload_check_exist positive
+hit POST "/files/exists-by-hash" '{}' upload_check_exist negative        # 缺 content_hash
 
 # 20) GET /v1/demo/files/:id （upload 模块：文件详情）
 #    说明：A4 spec 写「14 条 v1 路由 + dict/setting/cron/async/upload 各 1 = 20」，但 14+5=19。

@@ -2,7 +2,7 @@
 
 > 上级入口：[AGENTS.md](../../AGENTS.md)　·　文档中心：[docs/agents/README.md](./README.md)
 
-本项目的通用基础能力（日志、DB 客户端、错误码、上下文、路由分组等）统一复用 [`github.com/morehao/golib`](https://github.com/morehao/golib)，**写新功能前先查本页，能复用的不要自己造轮子**。当前版本以 `pkg/go.mod` 中声明为准（现为 `v1.41.2`）。
+本项目的通用基础能力（日志、DB 客户端、错误码、上下文、路由分组等）统一复用 [`github.com/morehao/golib`](https://github.com/morehao/golib)，**写新功能前先查本页，能复用的不要自己造轮子**。当前版本以 `pkg/go.mod` 中声明为准（现为 `v1.43.5`）。
 
 破坏性变更与升级记录见 [docs/golib-变动汇总.md](../golib-变动汇总.md)（升级 golib 版本时必读，并追加记录）。
 
@@ -44,7 +44,7 @@
 | `biz/gserver/ginsetting` | ✅ | 配置中心（`gsetting`）管理面路由 | demo 已在 v1 分组注册，组件实例于启动期初始化 |
 | `biz/gserver/gincron` | ✅ | 定时任务（`task/gcron`）查询 + 运维动作路由 | demo 已在 v1 分组注册，组件实例于启动期初始化 |
 | `biz/gserver/ginasync` | ✅ | 异步任务（`task/gasync`）查询 + 运维动作路由 | demo 已在 v1 分组注册，组件实例于启动期初始化 |
-| `filestore` + `storage` | ✅ | 文件业务层：元数据落库、内容哈希去重、分片上传、预签名 URL | `storage/driver/local` 已注册；另有 S3 适配 |
+| `filestore` + `storage` | ✅ | 文件业务层：元数据落库、内容哈希去重、分片上传、预签名 URL | `storage/driver/local` 已注册；另有 S3 适配。v1.43.5 起 `core_file` 是逻辑文件、`core_file_blob` 是物理内容（旧表改名，需按 `filestore/migrations/postgres.sql` 迁移旧库）；ginupload 查重改为 `POST /files/exists-by-hash`（只回 `exists`） |
 | `biz/gmiddleware` | ⬜ | JWT 认证、CORS、访问日志、Token 黑名单中间件 | |
 | `gauth/jwtauth` | ⬜ | 泛型 JWT 签发/解析/续签 | |
 | `gcrypto` | ⬜ | AES(GCM/CBC)、RSA、bcrypt | 测试中已有使用 |
