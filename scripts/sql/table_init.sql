@@ -13,7 +13,9 @@
 -- Go 侧 model.TableNameProduct 是**不带引号**的逻辑表名，传给 gormdao.NewDao 即可，
 -- 生成的 SQL 形如 SELECT count(*) FROM "product" WHERE "product"."deleted_at" IS NULL。
 --
--- 其余表（core_file 逻辑文件、core_file_blob 物理内容）由 golib/filestore 在应用启动时 AutoMigrate 创建。
+-- 其余三张 filestore 表（core_file_blob 全局物理内容、core_file 逻辑文件、core_file_upload 上传任务）
+-- 由 golib/filestore 在应用启动时 AutoMigrate 创建。旧版两表库（v1.43.5/v1.43.6）不会自动转换，
+-- 启动会被 Migrate 拒绝，需先按 docs/agents/filestore-migration.md 做离线迁移。
 -- IAM 账号不在本文件内：iam_* 表由 ark-iam sdk 启动时 RunMigrations 创建，管理员由
 -- `make quickstart`（POST /iam/install/initialize）创建；dev 缺省 admin / Admin123456，
 -- 口令必须满足强度校验（8~128 位，且同时含大写、小写、数字）。

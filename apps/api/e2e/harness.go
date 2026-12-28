@@ -220,7 +220,7 @@ func doJSONStatus(t *testing.T, baseURL, method, path string, headers map[string
 // doError 发起请求并断言返回「规范业务错误」：HTTP 非 5xx、响应体是统一 envelope、code != 0。
 //
 // 业务错误码统一走 HTTP 200 + code≠0；但少数错误用状态码本身表达语义（如不存在资源
-// 返回 404、files 去重冲突返回 409，见 golib gincontext.FailWithStatus 注释）。
+// 返回 404、files 的 content_hash 预期值不匹配返回 409，见 golib gincontext.FailWithStatus 注释）。
 // 因此反例断言不能写死 200，只约束「不是 5xx 且 envelope 里 code 非 0」。
 func doError(t *testing.T, baseURL, method, path string, headers map[string]string, body any) apiResp {
 	t.Helper()
@@ -267,6 +267,14 @@ func doRawNoRedirect(t *testing.T, baseURL, method, path string, body io.Reader,
 // doMultipartUpload 以 multipart/form-data 上传文件，返回统一 JSON 响应。
 func doMultipartUpload(t *testing.T, baseURL, path string, fields map[string]string, fieldName, fileName string, content []byte) apiResp {
 	t.Helper()
+	_, resp := doMultipartUploadStatus(t, baseURL, path, fields, fieldName, fileName, content)
+	return resp
+}
+
+// doMultipartUploadStatus 与 doMultipartUpload 相同，但把 HTTP 状态码交给调用方断言
+// （如 content_hash 预期值不匹配时返回 409）。
+func doMultipartUploadStatus(t *testing.T, baseURL, path string, fields map[string]string, fieldName, fileName string, content []byte) (int, apiResp) {
+	t.Helper()
 	var buf bytes.Buffer
 	mw := multipart.NewWriter(&buf)
 	for k, v := range fields {
@@ -290,7 +298,7 @@ func doMultipartUpload(t *testing.T, baseURL, path string, fields map[string]str
 
 	var out apiResp
 	require.NoError(t, json.Unmarshal(rawBody, &out), "body: %s", string(rawBody))
-	return out
+	return resp.StatusCode, out
 }
 
 // doMultipartFieldsOnly 发送只含普通字段（不含文件 part）的 multipart 请求，

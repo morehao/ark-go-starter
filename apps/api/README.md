@@ -85,7 +85,7 @@ demo 已把 golib 自带的路由模块挂载到 `/v1/demo` 前缀下，开箱�
 
 | 模块 | 用途 | 资源前缀 |
 |------|------|----------|
-| ginupload | 文件服务 | `/files`、`/files/multipart`、`/objects` |
+| ginupload | 文件服务 | `/files`、`/uploads`、`/objects` |
 | gindict | 数据字典 | `/dict-types`、`/dict-codes`、`/dict-items` |
 | ginsetting | 配置中心 | `/settings` |
 | gincron | 定时任务 | `/cron-tasks`、`/cron-runs` |

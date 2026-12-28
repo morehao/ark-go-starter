@@ -465,22 +465,16 @@ export interface AsyncStatsResult {
   total: number
 }
 
-// ============================ 文件上传 Files ============================
-// golib ginupload 路由，接口路径 /v1/demo/files，响应字段为 snake_case。
+// ============================ 文件上传 Files / Uploads ============================
+// golib ginupload 路由，接口路径 /v1/demo/files 与 /v1/demo/uploads，响应字段为 snake_case。
 
-/** 文件记录（上传成功后返回，对应 ginupload.fileRecordResponse） */
-export interface FileRecord {
-  // 文件 ID
-  file_id: string
-  // 文件名
-  name: string
-  // MIME 类型
-  mime_type: string
-  // 文件状态：pending/uploading/completed/failed/aborted
-  status: string
-}
-
-/** 文件完整详情（对应 ginupload.fileDetailResponse，GET /demo/files/{id}） */
+/**
+ * 文件详情（对应 ginupload.fileDetailResponse）。
+ *
+ * 普通上传 POST /demo/files、文件详情 GET /demo/files/{id}、
+ * 完成上传任务 POST /demo/uploads/{uploadID}/complete 均返回该结构。
+ * 内容元数据（content_hash/size/mime_type）由服务端回读内容实测，不采信客户端声明。
+ */
 export interface FileDetail {
   // 文件 ID
   file_id: string
@@ -488,20 +482,45 @@ export interface FileDetail {
   content_hash: string
   // 文件名
   name: string
+  // 业务场景
+  scene: string
   // 文件大小（字节）
   size: number
   // MIME 类型
   mime_type: string
-  // 存储 URI
-  storage_uri: string
-  // 上传会话 ID（仅分片上传时有值）
-  multipart_upload_id?: string
-  // 文件状态：pending/uploading/completed/failed/aborted
-  status: string
   // 创建时间（RFC3339）
   created_at: string
   // 更新时间（RFC3339）
   updated_at: string
+}
+
+/**
+ * 上传任务详情（对应 ginupload.uploadDetailResponse）。
+ *
+ * 创建上传任务 POST /demo/uploads、查询上传任务 GET /demo/uploads/{uploadID} 均返回该结构。
+ * 上传任务持有 upload_id（不是 file_id）；file_id 只在任务完成后回填。
+ */
+export interface UploadDetail {
+  // 上传任务 ID（上传相关接口的路径参数）
+  upload_id: string
+  // 结果文件 ID（完成后返回）
+  file_id?: string
+  // 上传模式：multipart（分片）/ presigned（预签名直传）
+  mode: string
+  // 任务状态：uploading/completing/completed/aborted/expired/failed
+  status: string
+  // 文件名
+  name: string
+  // 业务场景
+  scene: string
+  // 预期内容哈希（可选预期值，不匹配会被拒绝）
+  expected_hash?: string
+  // 预期字节数（可选预期值，不匹配会被拒绝）
+  expected_size?: number
+  // 上传截止时间（RFC3339）
+  expires_at: string
+  // 完成时间（RFC3339，仅完成后有值）
+  completed_at?: string
 }
 
 /** 单个已上传分片信息（对应 ginupload.presignedPartResponse） */
@@ -512,7 +531,7 @@ export interface MultipartPartInfo {
   etag: string
 }
 
-/** 分片列举结果（对应 ginupload.listPartsResponse，GET /demo/files/{id}/parts） */
+/** 分片列举结果（对应 ginupload.listPartsResponse，GET /demo/uploads/{uploadID}/parts） */
 export interface ListPartsResp {
   // 已上传分片列表
   parts: MultipartPartInfo[]
@@ -520,12 +539,6 @@ export interface ListPartsResp {
   is_truncated: boolean
   // 下一页游标（is_truncated 为 true 时用于继续列举）
   next_part_number_marker?: number
-}
-
-/** 按内容哈希查重结果（对应 ginupload.existsByHashResponse，POST /demo/files/exists-by-hash） */
-export interface ExistsByHashResp {
-  // 内容是否已存在（只此一个字段：命中不返回文件详情，也没有 HTTP 秒传路由）
-  exists: boolean
 }
 
 /** 下载地址响应（对应 ginupload.presignURLResponse） */

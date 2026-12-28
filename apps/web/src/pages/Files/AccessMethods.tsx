@@ -1,12 +1,10 @@
 import { useState } from 'react'
-import { App, Button, Descriptions, Input, Space, Tooltip } from 'antd'
+import { App, Button, Descriptions, Space, Tooltip } from 'antd'
 import { tokens } from '@ark-go-starter/ui'
 import {
   presignDownload,
   redirectFileURL,
-  redirectFileURLByQuery,
   serveFileURL,
-  serveFileURLByQuery,
 } from '@ark-go-starter/api'
 import type { PresignURLResp } from '@ark-go-starter/types'
 import { localizeError } from '../../utils/errorMessage'
@@ -23,25 +21,20 @@ function openTab(url: string) {
 export interface AccessMethodsProps {
   // 当前详情里的文件 ID（用于 serve/redirect/presign 的路径形式）
   fileId: string
-  // 当前详情里的存储 URI（作为 query 形式的默认 storage_uri 回填）
-  storageUri: string
 }
 
 /**
  * ③ 下载与访问方式：
- * 把 ginupload 提供的四种取回方式逐一可视化（serve 直出 / redirect 302 / presign-url / query 形式），
+ * 把 ginupload 提供的三种取回方式逐一可视化（serve 直出 / redirect 302 / presign-url），
  * 并注明 /objects/{bucket}/{key} 是分片直传的底层端点、不提供手工入口。
+ * golib v1.43.7 起 query 形式的 /files/serve|redirect 与详情里的 storage_uri 已删除。
  */
-export default function AccessMethods({ fileId, storageUri }: AccessMethodsProps) {
+export default function AccessMethods({ fileId }: AccessMethodsProps) {
   const { message } = App.useApp()
   // presign-url 返回结果（url/method/expires_in 回显）
   const [presign, setPresign] = useState<PresignURLResp | null>(null)
   // presign-url 请求中状态
   const [presignLoading, setPresignLoading] = useState(false)
-  // query 形式的 file_id 输入
-  const [queryFileId, setQueryFileId] = useState(fileId)
-  // query 形式的 storage_uri 输入
-  const [queryStorageUri, setQueryStorageUri] = useState(storageUri)
 
   /** presign-url：调用接口并把返回结果回显；「打开」时用同源改写 */
   const handlePresign = async () => {
@@ -56,27 +49,6 @@ export default function AccessMethods({ fileId, storageUri }: AccessMethodsProps
     } finally {
       setPresignLoading(false)
     }
-  }
-
-  /** query 形式：至少填一个（file_id 或 storage_uri），拼出同源相对路径打开 */
-  const resolveQueryArgs = (): { fileId?: string; storageUri?: string } | null => {
-    const id = queryFileId.trim()
-    const uri = queryStorageUri.trim()
-    if (!id && !uri) {
-      message.warning('请至少填写 file_id 或 storage_uri 其中一个')
-      return null
-    }
-    return { fileId: id || undefined, storageUri: uri || undefined }
-  }
-
-  const handleServeQuery = () => {
-    const args = resolveQueryArgs()
-    if (args) openTab(serveFileURLByQuery(args))
-  }
-
-  const handleRedirectQuery = () => {
-    const args = resolveQueryArgs()
-    if (args) openTab(redirectFileURLByQuery(args))
   }
 
   /** 打开预签名地址：local 驱动是后端绝对地址，需同源改写后再导航 */
@@ -134,39 +106,9 @@ export default function AccessMethods({ fileId, storageUri }: AccessMethodsProps
         </Space>
       </Descriptions.Item>
 
-      <Descriptions.Item label="④ serve / redirect（query）">
-        <Space orientation="vertical" size={8} style={{ width: '100%' }}>
-          <Input
-            placeholder="file_id（可选）"
-            value={queryFileId}
-            allowClear
-            onChange={(e) => setQueryFileId(e.target.value)}
-            style={monoStyle}
-          />
-          <Input
-            placeholder="storage_uri（可选）"
-            value={queryStorageUri}
-            allowClear
-            onChange={(e) => setQueryStorageUri(e.target.value)}
-            style={monoStyle}
-          />
-          <Space wrap>
-            <Button size="small" onClick={handleServeQuery}>
-              打开 serve?query
-            </Button>
-            <Button size="small" onClick={handleRedirectQuery}>
-              打开 redirect?query
-            </Button>
-          </Space>
-          <span style={{ color: tokens.textPlaceholder, fontSize: tokens.fontSizeTag }}>
-            query 形式兼容 file_id 或 storage_uri，至少填写一个。
-          </span>
-        </Space>
-      </Descriptions.Item>
-
-      <Descriptions.Item label="存储协议端点">
+      <Descriptions.Item label="④ 存储协议端点">
         <span style={{ color: tokens.textSecondary, fontSize: tokens.fontSizeTag }}>
-          /objects/&#123;bucket&#125;/&#123;key&#125; 是分片 PUT/GET 直传所走的底层存储协议端点，
+          /objects/&#123;bucket&#125;/&#123;key&#125; 是预签名 PUT/GET 直传所走的底层存储协议端点，
           由预签名地址内部使用，前端不提供手工调用入口。
         </span>
       </Descriptions.Item>

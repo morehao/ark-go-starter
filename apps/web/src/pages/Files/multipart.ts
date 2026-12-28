@@ -1,28 +1,29 @@
 import { sha256 } from 'js-sha256'
 import {
-  abortMultipartUpload,
-  completeMultipartUpload,
-  createMultipartUpload,
+  abortUpload,
+  completeUpload,
+  createUpload,
   presignUploadPart,
   type MultipartPart,
 } from '@ark-go-starter/api'
-import type { FileRecord, PresignURLResp } from '@ark-go-starter/types'
+import type { FileDetail, PresignURLResp } from '@ark-go-starter/types'
 
 /**
  * 分片上传（multipart）客户端实现，供 Files 页在超过阈值时使用。
  *
  * 为什么需要它：普通上传（POST /demo/files）虽然由服务端流式落盘，但前端必须先算
- * 整个文件的 SHA-256 作为 content_hash（后端 binding:"required"，且 64 位 hex 会与
- * 内容比对）。crypto.subtle.digest 只能一次性吃完整 buffer，超大文件会占用等量内存。
- * 分片上传的 content_hash 同样是**整个文件**的摘要，所以这里配合 js-sha256 的增量
- * 接口分块计算，堆占用只与分块大小相关；上传阶段则逐片取预签名地址直传。
+ * 整个文件的 SHA-256 作为可选预期值（content_hash/expected_hash）；crypto.subtle.digest
+ * 只能一次性吃完整 buffer，超大文件会占用等量内存。分片上传的 expected_hash 同样是
+ * **整个文件**的摘要，所以这里配合 js-sha256 的增量接口分块计算，堆占用只与分块大小
+ * 相关；上传阶段则逐片取预签名地址直传。expected_hash / expected_size 只是可选预期值，
+ * 服务端在 complete 时会回读实际内容计算权威 SHA-256/大小/MIME 并与预期值比对。
  *
- * 契约（golib ginupload /files/multipart）：
- *   POST /v1/demo/files/multipart                 → {file_id, multipart_upload_id}（content_hash 必填）
- *   POST /v1/demo/files/multipart/:id/parts       → {url, method, headers, expires_in}
- *   PUT  <预签名 url>                              → {part_number, etag}
- *   POST /v1/demo/files/multipart/:id/complete    → FileRecord
- *   DELETE /v1/demo/files/multipart/:id           → 取消并清理分片
+ * 契约（golib v1.43.7 ginupload /uploads）：
+ *   POST /v1/demo/uploads                          → UploadDetail（含 upload_id；完成前无 file_id）
+ *   POST /v1/demo/uploads/:uploadID/parts          → {url, method, headers, expires_in}
+ *   PUT  <预签名 url>                               → {part_number, etag}
+ *   POST /v1/demo/uploads/:uploadID/complete       → FileDetail
+ *   DELETE /v1/demo/uploads/:uploadID              → 取消并清理分片
  */
 
 /** 超过该体积的文件走分片上传（8 MiB）；小文件保持原有的普通上传路径。 */
@@ -51,34 +52,14 @@ export interface MultipartProgress {
 
 /** 分片上传成功结果 */
 export interface MultipartUploadResult {
-  // 服务端返回的文件记录（file_id/name/mime_type/status）
-  file: FileRecord
+  // 服务端返回的文件详情（file_id/content_hash/name/scene/size/mime_type/时间）
+  file: FileDetail
+  // 上传任务 ID（complete 后仍可查询任务详情/状态）
+  uploadId: string
   // 本次计算出的整个文件 SHA-256
   contentHash: string
   // 分片总数
   partsTotal: number
-}
-
-/**
- * 创建会话时后端以 HTTP 409 + "content already exists" 表示同内容已存在
- * （filestore.ErrContentExists）。golib v1.43.5 起没有公开的 HTTP 秒传路由
- * （exists-by-hash 只回 exists），页面捕获该错误后回退到普通上传 POST /files，
- * 由服务端按 content_hash 复用已有 blob 并新建一条逻辑文件。
- */
-export class MultipartContentExistsError extends Error {
-  readonly contentHash: string
-
-  constructor(contentHash: string) {
-    super('内容已存在')
-    this.name = 'MultipartContentExistsError'
-    this.contentHash = contentHash
-  }
-}
-
-/** 判断 axios 抛出的错误是否是指定 HTTP 状态码（不引入 axios 依赖的窄类型守卫）。 */
-function isHTTPStatus(error: unknown, status: number): boolean {
-  if (typeof error !== 'object' || error === null) return false
-  return (error as { response?: { status?: number } }).response?.status === status
 }
 
 /**
@@ -169,11 +150,11 @@ function uploadPercent(done: number, total: number): number {
 }
 
 /**
- * 以分片方式上传整个文件：增量摘要 → 创建会话 → 逐片预签名 + 直传 → complete。
+ * 以分片方式上传整个文件：增量摘要 → 创建上传任务 → 逐片预签名 + 直传 → complete。
  *
- * 任一步失败都会 abort 会话（尽力而为，清理已写入的分片），再把原始错误抛出；
- * 创建会话命中 409（同内容已存在）时抛 {@link MultipartContentExistsError}，
- * 此时没有会话需要清理。
+ * 任一步失败都会 abort 上传任务（尽力而为，清理已写入的分片），再把原始错误抛出。
+ * golib v1.43.7 起 CreateUpload 不会因内容已存在返回 409：全局去重发生在 complete 登记
+ * Blob 时（同内容复用已有 Blob、仍新建逻辑 File），因此这里不再需要「409 回退普通上传」。
  */
 export async function uploadMultipartFile(
   file: File,
@@ -190,18 +171,16 @@ export async function uploadMultipartFile(
     })
   })
 
-  let fileID: string | null = null
+  let uploadID: string | null = null
   try {
-    const session = await createMultipartUpload({
-      content_hash: contentHash,
+    const task = await createUpload({
+      mode: 'multipart',
       name: file.name,
-      size: file.size,
-      mime_type: file.type || 'application/octet-stream',
-    }).catch((error: unknown) => {
-      if (isHTTPStatus(error, 409)) throw new MultipartContentExistsError(contentHash)
-      throw error
+      scene: 'demo',
+      expected_hash: contentHash,
+      expected_size: file.size,
     })
-    fileID = session.file_id
+    uploadID = task.upload_id
 
     const parts: MultipartPart[] = []
     for (let index = 0; index < partsTotal; index += 1) {
@@ -214,7 +193,7 @@ export async function uploadMultipartFile(
         partsDone: index,
         partsTotal,
       })
-      const presigned = await presignUploadPart(session.file_id, partNumber)
+      const presigned = await presignUploadPart(uploadID, partNumber)
       const etag = await putPart(file, presigned, start, end)
       parts.push({ part_number: partNumber, etag })
       onProgress?.({
@@ -225,13 +204,13 @@ export async function uploadMultipartFile(
       })
     }
 
-    const record = await completeMultipartUpload(session.file_id, parts)
+    const record = await completeUpload(uploadID, parts)
     onProgress?.({ phase: 'uploading', percent: 100, partsDone: partsTotal, partsTotal })
-    return { file: record, contentHash, partsTotal }
+    return { file: record, uploadId: uploadID, contentHash, partsTotal }
   } catch (error) {
-    if (fileID) {
+    if (uploadID) {
       // 清理失败不应覆盖真正的失败原因，因此忽略 abort 自身的错误
-      await abortMultipartUpload(fileID).catch(() => undefined)
+      await abortUpload(uploadID).catch(() => undefined)
     }
     throw error
   }
