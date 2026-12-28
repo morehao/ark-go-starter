@@ -1,4 +1,4 @@
-FROM golang:1.27.4-alpine AS builder
+FROM golang:1.27.5-alpine AS builder
 
 # 设置环境变量
 ENV GOPROXY=https://goproxy.cn,direct
