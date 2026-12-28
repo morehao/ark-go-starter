@@ -823,3 +823,110 @@ golib v1.43.5 起 `exists-by-hash` 只回 `{exists}`，且**没有公开的 HTTP
 > 升级已有部署库：按 golib `filestore/migrations/postgres.sql` 先做表改名再启动（`filestore.Migrate` 不自动转换旧表，遇到旧 schema 会 panic
 > `filestore.Migrate: legacy or mixed schema`）。本地 `demo` 库已按该脚本迁移（迁移前整库备份为 `demo_bak_pre_1435`，验证后可用后删除）；
 > 另：旧库残留早期版本的 `uk_content_hash` 唯一索引（golib 迁移脚本未列，`AutoMigrate` 不删它）；全单租户（未开 WithAppScope）下无实际冲突，跨 app 场景按需手工 `DROP INDEX`。
+
+## 十五、v1.43.5 → v1.43.7 升级记录：filestore 全局去重三表 + 上传任务（破坏性变更）
+
+升级目标：`github.com/morehao/golib` v1.43.5 → **v1.43.7**（tag `v1.43.7` → `2fc56bf9`，PR #196）。
+本次包含 #196 filestore 三表/全局去重/上传任务（破坏性）与 #195 storage 修复（对外接口仅新增，源兼容）。
+本仓库接入 `filestore.Init` / `filestore.Default()` / `ginupload.Register`，因此**受影响集中在数据模型、ginupload HTTP 契约、前端 SDK/页面、e2e/Swagger 与旧库迁移**；
+`apps/api/app.go` 的 `filestore.Init` 调用参数不变（单租户，不启用 `WithAppScope`）；`apps/api/internal/router/router.go` 的 `ginupload.Register(v1RouterGroup, filestore.Default())` 不变。
+
+### 15.1 golib 侧变更（v1.43.7，#196）
+
+**数据模型：目标三表（启动 AutoMigrate 或离线迁移生成）**
+
+| 表 | 职责 | 关键列 |
+|---|---|---|
+| `core_file_blob` | 全局共享物理内容（无 `app_id`/`updated_at`） | `content_hash`（全局唯一）、`size`、`mime_type`、`storage_uri`（全局唯一） |
+| `core_file` | 业务逻辑文件（保留 `app_id` 与软删除） | `app_id`、`blob_id`、`name`、`scene` |
+| `core_file_upload` | 上传任务（分片 / 预签名直传） | `file_id`（完成前 NULL）、`mode`（multipart/presigned）、`status`、`expected_hash`、`expected_size`、`storage_uri`、`multipart_upload_id`、`expires_at`、`completed_at` |
+
+- `core_file` 不再有 `status` / `multipart_upload_id` / `mime_type` / `content_hash`；内容元数据上移到 Blob，`Delete` 仅软删 File（不回收 Blob/物理对象）。
+- 新版 `core_file_upload` **复用了旧表名**（旧版 pre-v1.43.5 是业务文件表，有 `upload_id`/`file_id`）；任何 schema 判定必须按列（新版 `mode` / 旧版 `upload_id`），不能只 `HasTable`。
+- `filestore.Migrate` 在任何 DDL 前按列识别 schema：空库建三表、目标三表幂等建表，其余（v1.43.5/v1.43.6 两表、旧同名上传表、混合结构）直接拒绝启动（`legacy or mixed schema detected`）。
+
+**Go API 变化（本仓直接调用的地方已核对）**
+
+| 旧 | v1.43.7 |
+|---|---|
+| `PresignPut(ctx, bucket, key, ...)` | 先 `CreateUpload` 拿 UploadTask，再 `PresignPut(ctx, uploadID, ...)` |
+| `RecordUploaded` / `CreateMultipartUpload*` / `FindByHash` / `ExistsByHash` / `UploadByHash` | 删除；上传走 `CreateUpload` + `PresignUploadPart` / `PresignPut` + `CompleteUpload`，复用走 `Reuse` |
+| `File.Status` / `File.MultipartUploadID` / `FileStatus` | 删除；状态改看 `UploadTask.Status` / `UploadStatus` |
+| `UploadRequest.ContentHash` / `Size` | 仍为**可选预期值**，但服务端始终回读实际内容计算权威 SHA-256 / 大小 / MIME；不匹配分别返回 `ErrHashMismatch` / `ErrSizeMismatch` |
+
+**ginupload HTTP 契约（本仓库对外暴露的文件接口）**
+
+- 删除 `POST /files/exists-by-hash`、`GET /files/{id}/parts`、query 形式的 `GET /files/serve` / `GET /files/redirect`（无公开 HTTP 秒传路由）。
+- `POST /files/multipart` → **`POST /uploads`**；分片/完成/取消路径参数由 `fileID` 改为 **`uploadID`**：`POST /uploads/{uploadID}/parts`、`GET /uploads/{uploadID}/parts`、`POST /uploads/{uploadID}/complete`、`DELETE /uploads/{uploadID}`；新增 `GET /uploads/{uploadID}`（任务详情）与 `POST /uploads/{uploadID}/presign-url`（预签名直传地址）。
+- `POST /files` 的 `content_hash` 变为**可选预期值**（缺省也可上传，服务端自行计算；错误预期值返回 HTTP 409 + `content hash mismatch`）。
+- `fileDetailResponse`（`POST /files`、`GET /files/{id}`、`POST /uploads/{uploadID}/complete` 均返回）去掉 `status` / `multipart_upload_id` / `storage_uri`，新增 `scene`，字段为 `file_id/content_hash/name/scene/size/mime_type/created_at/updated_at`。
+- 新 `uploadDetailResponse`：`upload_id`、`file_id`（omitempty）、`mode`、`status`、`name`、`scene`、`expected_hash`（omitempty）、`expected_size`（omitempty）、`expires_at`、`completed_at`（omitempty）。
+- 语义变化：`CreateUpload` **不再**因同内容已存在返回 409（全局去重在 `CompleteUpload` 登记 Blob 时完成：复用 Blob、新建逻辑 File）；`Delete` 仅软删 File，不再回收 Blob/物理对象。
+
+### 15.2 本仓库适配点（ark-go-starter）
+
+| 文件 | 改动 |
+|---|---|
+| `apps/api/go.mod` / `pkg/go.mod` 及两个 `go.sum` | golib `v1.43.5` → `v1.43.7`（分别在 `apps/api`、`pkg` 内 `go get` + `go mod tidy`；按 Makefile 顶部约定**不执行 `go work sync`**） |
+| `apps/api/app.go` / `apps/api/internal/router/router.go` | 调用参数核对后**不变**：单租户 `filestore.Init(...)`（不传 `WithAppScope`）；`ginupload.Register(v1RouterGroup, filestore.Default())` |
+| `apps/api/docs/demo_docs.go` | `make swag APP=demo` 重新生成（swag CLI v1.16.6）：`/files` 新响应字段、`/uploads*` 全部新路由与 `uploadDetailResponse`、删除 `/files/exists-by-hash`、`/files/multipart*`、query 形式 serve/redirect、`/files/{id}/parts` |
+| `packages/types/src/index.ts` | 删除 `FileRecord`、`ExistsByHashResp`；`FileDetail` 改为 `fileDetailResponse`（去旧字段、加 `scene`）；新增 `UploadDetail`（`uploadDetailResponse`）；`ListPartsResp` 注释路径改 `/uploads/{uploadID}/parts` |
+| `packages/api/src/index.ts` | `uploadFile(file, expectedHash?)` 的 `content_hash` 可选；`getFileDetail`（保留 `getFile` 别名）；删除 `existsByHash`、query 形式 URL 拼装、`listFileParts`；新增 `createUpload` / `getUploadDetail` / `presignUploadPut` / `presignUploadPart` / `listUploadParts` / `completeUpload` / `abortUpload`（路径 `/demo/uploads*`，返回 `UploadDetail` / `FileDetail`） |
+| `apps/web/src/pages/Files/index.tsx` | 详情展示 `scene`，去掉 `status` Tag / `storage_uri` / `multipart_upload_id`；移除「分片 create 409 → 回退普通上传」分支；记录最近分片上传任务 `uploadId` 传给调试区；页面说明改为三种取回方式 + 上传任务调试 |
+| `apps/web/src/pages/Files/multipart.ts` | 改走 `/uploads`：`createUpload({mode:'multipart', name, scene:'demo', expected_hash, expected_size})` → `presignUploadPart(uploadID, n)` → `completeUpload(uploadID, parts)`；失败 `abortUpload(uploadID)`；删除 `MultipartContentExistsError` 与 409 回退；返回值增加 `uploadId` |
+| `apps/web/src/pages/Files/AccessMethods.tsx` | 只保留路径形式 serve / redirect + presign-url（删 query 形式与 `storage_uri` 输入），页面说明同步 |
+| `apps/web/src/pages/Files/PartsDebug.tsx` | 改为「上传任务调试」：按 `uploadID` 调 `GET /demo/uploads/{uploadID}` 展示 `uploadDetailResponse` 全字段，并对 multipart 任务调 `GET /demo/uploads/{uploadID}/parts` 列举分片与分页 |
+| `apps/api/e2e/files_e2e_test.go` / `harness.go` | 按新契约重写：content_hash 可选/错误预期值 409/全局去重、multipart 上传任务全链路（create→parts→list→complete→详情→serve→完成后会话清理）、presigned 上传任务全链路、abort 幂等与终态、软删仅软删 File（Blob 保留）、旧路由/旧 query 端点不可用、上传任务参数/模式反例；清理 SQL 纳入 `core_file_upload` |
+| `tests/e2e/support/api.ts` | 删除 `existsByHash` / query 形式 helper / `FileRecordRec`；`FileDetailRec` 按新响应；新增 uploads 系列 direct helper（create/get/presign-url/presign-part/complete/abort/list-parts） |
+| `tests/e2e/specs/files-upload.spec.ts` / `files-capabilities.spec.ts` | 覆盖可选 content_hash 与 409、同内容重复上传新建 file_id、`/uploads` 分片全链路与 UI 任务查询、abort 后任务 aborted、`fileDetailResponse` 新字段、旧端点不可用、path 形式 serve/redirect、presigned 任务；删除旧 exists-by-hash/query 用例 |
+| `tests/e2e/golden/collect.sh` / `a4_golden.json` | 采集点 `POST /files/exists-by-hash` → `POST /files/{id}/presign-url`（正例复用上传文件，负例不存在文件），重录后 `--check` 0 差异 |
+| `scripts/sql/table_init.sql` | 注释改为 filestore 三表（`core_file_blob` / `core_file` / `core_file_upload`）由启动 AutoMigrate 创建，并指向离线迁移文档 |
+| `apps/api/README.md` | 内置模块路由说明 `ginupload`：`/files`、`/uploads`、`/objects` |
+| `docs/agents/golib.md` | golib 当前版本 `v1.43.7`；filestore 能力行更新为全局去重三表 + `/files` & `/uploads` 新路由与迁移指引 |
+| `docs/agents/filestore-migration.md` / `docs/agents/README.md` / `AGENTS.md` | 新增迁移 runbook（按列识别 schema、Precheck/Apply/Verify/Switch、异常处理、回退、本地对象丢失重置）并加入文档索引/导航 |
+| `scripts/sql/filestore_v1437_staging.sql` / `filestore_v1437_switch.sql` | staging 三表建表（幂等）；切换与回退手工 SQL（与工具逻辑一致：动态把旧表全部索引加 `legacy_` 前缀，覆盖 fresh v1.43.5 的 `core_file_blob_pkey + core_file_pkey` 与升级来源的 `core_file_pkey + core_file_upload_pkey`，避免 `core_file_blob_new_pkey → core_file_blob_pkey` 等改名冲突） |
+| `apps/api/cmd/filestore-migrate/main.go` | 离线迁移工具：`-phase precheck/init/apply/verify/switch/all`；按列判定 schema（`mode` vs `upload_id`）；用 storage 驱动回读旧对象实际 SHA-256 分组（调用 golib `filestore/migrations/backfill`）；**Apply 后/Verify/Switch 前从旧 `core_file` 按 id 幂等回填 `core_file_new.created_at/updated_at`（旧 NULL 保留、不伪造）**；Verify 额外核对 staging FileID 集合与时间戳逐行一致；Switch 事务内改索引名/表名后以 `filestore.Migrate` 校验 |
+| `apps/api/cmd/filestore-migrate/main_test.go` | 新增 integration 测试（`//go:build integration`，自动创建/清理临时库）：覆盖两种旧主键命名来源、Apply 后未回填时间戳被 Verify 阻断、幂等回填后与旧表时间戳一致、软删除时间保留、同内容 Blob 合并、旧表保留、旧 NULL 时间戳不伪造 |
+
+### 15.3 数据迁移（旧两表 → 三表）
+
+完整流程、异常处理与回退见 [docs/agents/filestore-migration.md](agents/filestore-migration.md)。要点：
+
+1. **判定**：空库/目标三表无需迁移；v1.43.5/v1.43.6 两表库需离线迁移；pre-v1.43.5 旧命名库先执行 golib `filestore/migrations/postgres.sql` 再迁；混合结构停止人工核对。**必须按列判断**（新版 `core_file_upload.mode` vs 旧版 `upload_id`），不能只看 `HasTable("core_file_upload")`。
+2. **停写 + 备份**（`pg_dump` 或 `CREATE DATABASE ... WITH TEMPLATE`）。
+3. **执行**（仓库根）：
+
+   ```bash
+   go run ./apps/api/cmd/filestore-migrate -phase precheck
+   go run ./apps/api/cmd/filestore-migrate -phase all
+   ```
+
+   `all` = Precheck（逐对象回读实际 SHA-256/大小/MIME，按实际哈希分组）→ 建 staging `*_new` 三表 → `backfill.Apply` 写 staging（幂等）→ **回填旧文件时间戳** → `backfill.Verify` + FileID 集合 + 时间戳逐行核对 → Switch（事务改索引名/表名）→ `filestore.Migrate` 校验。
+4. **阻断项**：`unreadable` / `invalid_uri` / `missing_blob` / `hash_mismatch` 与在途旧文件（`in_flight > 0`）会阻止继续；`unreferenced_blob` / `size_mismatch` 仅警告并如实打印，绝不静默丢数据。
+5. **旧文件时间戳**：golib `backfill.Apply` 的 `FilePlan/Apply` 不写 `created_at`/`updated_at`；本工具在 Apply 末尾及 `verify`/`switch` 对账前幂等执行 `UPDATE core_file_new ... FROM core_file o WHERE o.id = n.id`（`IS DISTINCT FROM` 仅更新不一致行），按旧值原样回填（旧 NULL 保持 NULL，不伪造）；Verify 逐行比对，任何不一致（含旧值非 NULL 而 staging 为 NULL）阻断切换，打印 `preserved_null_timestamps` 供核对。
+6. **切换细节**：旧表全部索引先统一加 `legacy_` 前缀（覆盖 fresh v1.43.5 与升级两种主键索引命名），staging 索引去 `_new` 后转正；旧表保留为 `core_file_blob_legacy` / `core_file_legacy` 备查；物理对象不删除。手工 SQL `scripts/sql/filestore_v1437_switch.sql` 使用与 Go 工具一致的动态索引改名（DO block），回退段同样对称处理。
+7. **本地/已演练验证**：
+   - 在隔离库 `demo_v1437_migrate_test` 上用真实对象数据演练：4 个旧 Blob（其中 2 个实际内容相同但旧哈希不同、1 个孤儿 Blob）、3 条旧 File（含 1 条软删除）→ Precheck 报告 `planned_blobs=2`、`soft_deleted=1`、`unreferenced_blob` 警告；`-phase all` 成功；迁移后 2 条 Blob（同内容按实际 SHA-256 合并、保留最早记录）、3 条 File 且软删除时间保留、`core_file_upload` 已建、旧表/旧索引保留；再次运行输出 `already target`。
+   - 空库路径输出 `fresh`（无需迁移，启动 AutoMigrate）；pre-v1.43.5 旧 `core_file_upload`（`upload_id` 无 `mode`）被正确识别为 `legacy-pre-v1.43.5` 并拒绝继续。
+   - 迁移工具 integration 测试通过：`TestMigrateBackfillsLegacyFileTimestamps`（fresh / upgraded 两种旧主键命名，验证 Apply 后未回填时间戳时 Verify 阻断、回填两次幂等后通过、切换前后时间戳与旧表逐行一致、软删除时间保留、Blob 合并、旧表保留）与 `TestBackfillFileTimestampsPreservesLegacyNull`（旧 NULL 保持 NULL，不伪造）。
+   - 另在隔离库做 CLI `-phase all` 与服务化分阶段演练：`init → apply → verify` 后执行手工 `scripts/sql/filestore_v1437_switch.sql`（`psql -v ON_ERROR_STOP=1`，fresh v1.43.5 的 `core_file_blob_pkey + core_file_pkey` 命名）成功；切换后 `core_file` / `core_file_blob_legacy` 时间戳 mismatch=0、旧索引均加 `legacy_` 前缀、`core_file_blob_pkey` 等目标索引名正确、`-phase precheck` 输出 `target-v1.43.7-three-table` 并经 `filestore.Migrate` 校验。
+   - **本机 `demo` 开发库**：旧两表 38 条 File / 29 条 Blob 的存储对象已全部缺失（`.local/storage` 为空，均为历史 e2e 残留），Precheck 正确以 `missing_blob/unreadable` 阻断；已先整库备份为 `demo_bak_pre_1437`，再按 runbook 第 7 节删除旧两表并由 `filestore.Init` AutoMigrate 重建三表用于本地测试。生产/有数据的环境必须走上述 Precheck→Apply→Verify→Switch 正式流程。
+
+### 15.4 验证
+
+| 项 | 结果 |
+|----|------|
+| `make test APP=demo`（单元，无 DB） | 通过 |
+| `make build APP=demo` | 通过 |
+| `make lint` | `apps/api`、`pkg` 均 `0 issues` |
+| `make contracts-verify` | 全部通过（spec 合法 + Go/TS 生成物一致；文件接口不在试点 spec 内，无契约漂移） |
+| `make swag APP=demo` | 已用 swag v1.16.6 重新生成 `apps/api/docs/demo_docs.go` |
+| `make test-integration APP=demo`（本地 PG/Redis） | 通过 |
+| `make e2e-backend APP=demo` | 全量通过（含新增 7 个 File/上传任务 e2e 用例） |
+| `make e2e-frontend`（本地 8099 后端 + Playwright） | 61 passed，1 skipped（既有 iam-login skip） |
+| `bash tests/e2e/golden/collect.sh --check` | 0 差异 |
+| 前端 `pnpm typecheck` / `pnpm lint` / `pnpm build` | 通过（lint 0 error，仅 7 条既有 react-hooks warning） |
+| `go test -tags=integration ./apps/api/cmd/filestore-migrate -v` | 通过（两种旧主键命名 + 时间戳回填/拦截 + NULL 保留） |
+| 迁移工具演练（隔离库旧→新 / 空库 / pre-v1.43.5 守卫 / 手工切换 SQL） | 全部符合预期（见 15.3） |
+
+> 说明：本仓库验收未启用 `WithAppScope`（单租户），`core_file_blob` 全局去重与 `core_file` 逻辑权限在单租户下行为等价；多租户复用/授权语义由 golib 单测覆盖，本仓未新增多租户配置。

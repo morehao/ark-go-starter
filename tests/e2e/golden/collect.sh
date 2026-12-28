@@ -228,14 +228,9 @@ hit GET "/cron-tasks/nonexistent-id" "" cron negative             # 404 task not
 hit GET "/async-tasks" "" async positive
 hit GET "/async-tasks/nonexistent-type" "" async negative         # 404 task not found
 
-# 19) POST /v1/demo/files/exists-by-hash （upload 模块代表：按内容哈希去重检查）
-hit POST "/files/exists-by-hash" '{"content_hash":"a4golden-probe-hash"}' upload_check_exist positive
-hit POST "/files/exists-by-hash" '{}' upload_check_exist negative        # 缺 content_hash
-
-# 20) GET /v1/demo/files/:id （upload 模块：文件详情）
-#    说明：A4 spec 写「14 条 v1 路由 + dict/setting/cron/async/upload 各 1 = 20」，但 14+5=19。
-#    为落实「20 个接口」且不虚构端点，这里补 upload 模块的第 2 条真实路由（文件详情），
-#    与 check-exist 同属 upload，凑足 20；详见 notes 文档。正例需先上传一个文件拿到真实 id。
+# 19) POST /v1/demo/files/:id/presign-url（upload 模块代表：获取文件下载预签名地址）
+#    golib v1.43.7 已删除 POST /files/exists-by-hash 与 query 形式 serve/redirect，
+#    这里改用 upload 模块的 presign-url 端点；正例需先上传一个文件拿到真实 id。
 UPLOAD_FILE_ID=""
 upload_file() {
   local content="a4-golden-upload-${TAG}" tmpf hash resp
@@ -247,6 +242,13 @@ upload_file() {
   printf '%s' "$resp" | jq -r '.data.file_id // empty'
 }
 UPLOAD_FILE_ID="$(upload_file)"
+hit POST "/files/${UPLOAD_FILE_ID:-nonexistent-id}/presign-url" "" upload_presign_url positive "" "/files/{id}/presign-url"
+hit POST "/files/00000000-0000-0000-0000-000000000000/presign-url" "" upload_presign_url negative  # 不存在的文件
+
+# 20) GET /v1/demo/files/:id （upload 模块：文件详情 fileDetailResponse）
+#    说明：A4 spec 写「14 条 v1 路由 + dict/setting/cron/async/upload 各 1 = 20」，但 14+5=19。
+#    为落实「20 个接口」且不虚构端点，这里补 upload 模块的第 2 条真实路由（文件详情），
+#    与 presign-url 同属 upload，凑足 20；详见 notes 文档。正例复用上面上传的同一个文件 id。
 hit GET "/files/${UPLOAD_FILE_ID:-nonexistent-id}" "" upload_file_detail positive "" "/files/{id}"
 hit GET "/files/00000000-0000-0000-0000-000000000000" "" upload_file_detail negative  # 不存在的文件
 

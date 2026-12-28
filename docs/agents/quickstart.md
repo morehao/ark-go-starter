@@ -12,7 +12,7 @@
 
 ## 0. 你需要准备什么
 
-- **Go** **1.27.4+**（`go.work` 与各 `go.mod` 均为 `go 1.27.4` 指令，无 `toolchain` 行；低于此版本 `go work`/构建会直接报 `requires go >= 1.27.4`）
+- **Go** **1.27.5+**（`go.work` 与各 `go.mod` 均为 `go 1.27.5` 指令，无 `toolchain` 行；低于此版本 `go work`/构建会直接报 `requires go >= 1.27.5`）
 - **Node** **≥26** 与 **pnpm** **12**（根 `package.json` 的 `engines.node >=26`、`packageManager: pnpm@12.10.1`，`.nvmrc` 为 26.13.0；Node 20/22 会因引擎校验导致 `pnpm install` 失败）
 - 依赖二选一：
   - **有 Docker（推荐）**：无需自备 PG/Redis，`make quickstart` 会自动拉起。

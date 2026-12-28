@@ -1519,10 +1519,9 @@ const docTemplatedemo = `{
                     },
                     {
                         "type": "string",
-                        "description": "内容哈希(SHA256)，用于去重",
+                        "description": "可选预期内容哈希(SHA-256)",
                         "name": "content_hash",
-                        "in": "formData",
-                        "required": true
+                        "in": "formData"
                     }
                 ],
                 "responses": {
@@ -1537,302 +1536,11 @@ const docTemplatedemo = `{
                                     "type": "object",
                                     "properties": {
                                         "data": {
-                                            "$ref": "#/definitions/ginupload.fileRecordResponse"
+                                            "$ref": "#/definitions/ginupload.fileDetailResponse"
                                         }
                                     }
                                 }
                             ]
-                        }
-                    }
-                }
-            }
-        },
-        "/files/exists-by-hash": {
-            "post": {
-                "consumes": [
-                    "application/json"
-                ],
-                "produces": [
-                    "application/json"
-                ],
-                "tags": [
-                    "文件"
-                ],
-                "summary": "检查文件是否存在",
-                "parameters": [
-                    {
-                        "description": "内容哈希",
-                        "name": "req",
-                        "in": "body",
-                        "required": true,
-                        "schema": {
-                            "$ref": "#/definitions/ginupload.existsByHashRequest"
-                        }
-                    }
-                ],
-                "responses": {
-                    "200": {
-                        "description": "OK",
-                        "schema": {
-                            "allOf": [
-                                {
-                                    "$ref": "#/definitions/gincontext.DtoRender"
-                                },
-                                {
-                                    "type": "object",
-                                    "properties": {
-                                        "data": {
-                                            "$ref": "#/definitions/ginupload.existsByHashResponse"
-                                        }
-                                    }
-                                }
-                            ]
-                        }
-                    }
-                }
-            }
-        },
-        "/files/multipart": {
-            "post": {
-                "consumes": [
-                    "application/json"
-                ],
-                "produces": [
-                    "application/json"
-                ],
-                "tags": [
-                    "文件"
-                ],
-                "summary": "创建分片上传",
-                "parameters": [
-                    {
-                        "description": "创建分片上传",
-                        "name": "req",
-                        "in": "body",
-                        "required": true,
-                        "schema": {
-                            "$ref": "#/definitions/ginupload.createMultipartRequest"
-                        }
-                    }
-                ],
-                "responses": {
-                    "200": {
-                        "description": "OK",
-                        "schema": {
-                            "allOf": [
-                                {
-                                    "$ref": "#/definitions/gincontext.DtoRender"
-                                },
-                                {
-                                    "type": "object",
-                                    "properties": {
-                                        "data": {
-                                            "$ref": "#/definitions/ginupload.createMultipartResponse"
-                                        }
-                                    }
-                                }
-                            ]
-                        }
-                    }
-                }
-            }
-        },
-        "/files/multipart/{fileID}": {
-            "delete": {
-                "consumes": [
-                    "application/json"
-                ],
-                "produces": [
-                    "application/json"
-                ],
-                "tags": [
-                    "文件"
-                ],
-                "summary": "取消分片上传",
-                "parameters": [
-                    {
-                        "type": "integer",
-                        "description": "文件ID",
-                        "name": "fileID",
-                        "in": "path",
-                        "required": true
-                    }
-                ],
-                "responses": {
-                    "200": {
-                        "description": "OK",
-                        "schema": {
-                            "$ref": "#/definitions/gincontext.DtoRender"
-                        }
-                    }
-                }
-            }
-        },
-        "/files/multipart/{fileID}/complete": {
-            "post": {
-                "consumes": [
-                    "application/json"
-                ],
-                "produces": [
-                    "application/json"
-                ],
-                "tags": [
-                    "文件"
-                ],
-                "summary": "完成分片上传",
-                "parameters": [
-                    {
-                        "type": "integer",
-                        "description": "文件ID",
-                        "name": "fileID",
-                        "in": "path",
-                        "required": true
-                    },
-                    {
-                        "description": "完成分片上传",
-                        "name": "req",
-                        "in": "body",
-                        "required": true,
-                        "schema": {
-                            "$ref": "#/definitions/ginupload.completeMultipartRequest"
-                        }
-                    }
-                ],
-                "responses": {
-                    "200": {
-                        "description": "OK",
-                        "schema": {
-                            "allOf": [
-                                {
-                                    "$ref": "#/definitions/gincontext.DtoRender"
-                                },
-                                {
-                                    "type": "object",
-                                    "properties": {
-                                        "data": {
-                                            "$ref": "#/definitions/ginupload.fileRecordResponse"
-                                        }
-                                    }
-                                }
-                            ]
-                        }
-                    }
-                }
-            }
-        },
-        "/files/multipart/{fileID}/parts": {
-            "post": {
-                "consumes": [
-                    "application/json"
-                ],
-                "produces": [
-                    "application/json"
-                ],
-                "tags": [
-                    "文件"
-                ],
-                "summary": "获取上传分片地址",
-                "parameters": [
-                    {
-                        "type": "integer",
-                        "description": "文件ID",
-                        "name": "fileID",
-                        "in": "path",
-                        "required": true
-                    },
-                    {
-                        "description": "分片上传",
-                        "name": "req",
-                        "in": "body",
-                        "required": true,
-                        "schema": {
-                            "$ref": "#/definitions/ginupload.presignPartRequest"
-                        }
-                    }
-                ],
-                "responses": {
-                    "200": {
-                        "description": "OK",
-                        "schema": {
-                            "allOf": [
-                                {
-                                    "$ref": "#/definitions/gincontext.DtoRender"
-                                },
-                                {
-                                    "type": "object",
-                                    "properties": {
-                                        "data": {
-                                            "$ref": "#/definitions/ginupload.presignURLResponse"
-                                        }
-                                    }
-                                }
-                            ]
-                        }
-                    }
-                }
-            }
-        },
-        "/files/redirect": {
-            "get": {
-                "produces": [
-                    "application/json"
-                ],
-                "tags": [
-                    "文件"
-                ],
-                "summary": "重定向获取文件URL（query 形式，兼容 storage_uri/file_id 场景）",
-                "parameters": [
-                    {
-                        "type": "string",
-                        "description": "文件ID",
-                        "name": "file_id",
-                        "in": "query"
-                    },
-                    {
-                        "type": "string",
-                        "description": "存储URI",
-                        "name": "storage_uri",
-                        "in": "query"
-                    }
-                ],
-                "responses": {
-                    "302": {
-                        "description": "重定向到文件URL",
-                        "schema": {
-                            "type": "string"
-                        }
-                    }
-                }
-            }
-        },
-        "/files/serve": {
-            "get": {
-                "produces": [
-                    "application/octet-stream"
-                ],
-                "tags": [
-                    "文件"
-                ],
-                "summary": "直接获取文件内容（query 形式，兼容 storage_uri/file_id 场景，仅 local storage 有效）",
-                "parameters": [
-                    {
-                        "type": "string",
-                        "description": "文件ID",
-                        "name": "file_id",
-                        "in": "query"
-                    },
-                    {
-                        "type": "string",
-                        "description": "存储URI",
-                        "name": "storage_uri",
-                        "in": "query"
-                    }
-                ],
-                "responses": {
-                    "200": {
-                        "description": "文件内容",
-                        "schema": {
-                            "type": "file"
                         }
                     }
                 }
@@ -1910,61 +1618,6 @@ const docTemplatedemo = `{
                 }
             }
         },
-        "/files/{id}/parts": {
-            "get": {
-                "consumes": [
-                    "application/json"
-                ],
-                "produces": [
-                    "application/json"
-                ],
-                "tags": [
-                    "文件"
-                ],
-                "summary": "列出已上传分片",
-                "parameters": [
-                    {
-                        "type": "string",
-                        "description": "文件ID",
-                        "name": "id",
-                        "in": "path",
-                        "required": true
-                    },
-                    {
-                        "type": "integer",
-                        "description": "单页最大分片数",
-                        "name": "max_parts",
-                        "in": "query"
-                    },
-                    {
-                        "type": "integer",
-                        "description": "从该分片号之后继续列举",
-                        "name": "part_number_marker",
-                        "in": "query"
-                    }
-                ],
-                "responses": {
-                    "200": {
-                        "description": "OK",
-                        "schema": {
-                            "allOf": [
-                                {
-                                    "$ref": "#/definitions/gincontext.DtoRender"
-                                },
-                                {
-                                    "type": "object",
-                                    "properties": {
-                                        "data": {
-                                            "$ref": "#/definitions/ginupload.listPartsResponse"
-                                        }
-                                    }
-                                }
-                            ]
-                        }
-                    }
-                }
-            }
-        },
         "/files/{id}/presign-url": {
             "post": {
                 "consumes": [
@@ -2016,7 +1669,7 @@ const docTemplatedemo = `{
                 "tags": [
                     "文件"
                 ],
-                "summary": "重定向获取文件URL（路径参数形式）",
+                "summary": "重定向获取文件URL",
                 "parameters": [
                     {
                         "type": "string",
@@ -2044,7 +1697,7 @@ const docTemplatedemo = `{
                 "tags": [
                     "文件"
                 ],
-                "summary": "直接获取文件内容（路径参数形式，仅 local storage 有效）",
+                "summary": "直接获取文件内容（仅 local storage 有效）",
                 "parameters": [
                     {
                         "type": "string",
@@ -2312,6 +1965,323 @@ const docTemplatedemo = `{
                         "description": "OK",
                         "schema": {
                             "$ref": "#/definitions/gincontext.DtoRender"
+                        }
+                    }
+                }
+            }
+        },
+        "/uploads": {
+            "post": {
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "上传任务"
+                ],
+                "summary": "创建上传任务",
+                "parameters": [
+                    {
+                        "description": "创建上传任务",
+                        "name": "req",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/ginupload.createUploadRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/gincontext.DtoRender"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/ginupload.uploadDetailResponse"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                }
+            }
+        },
+        "/uploads/{uploadID}": {
+            "get": {
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "上传任务"
+                ],
+                "summary": "获取上传任务详情",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "上传任务ID",
+                        "name": "uploadID",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/gincontext.DtoRender"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/ginupload.uploadDetailResponse"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                }
+            },
+            "delete": {
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "上传任务"
+                ],
+                "summary": "取消上传任务",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "上传任务ID",
+                        "name": "uploadID",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/gincontext.DtoRender"
+                        }
+                    }
+                }
+            }
+        },
+        "/uploads/{uploadID}/complete": {
+            "post": {
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "上传任务"
+                ],
+                "summary": "完成上传任务",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "上传任务ID",
+                        "name": "uploadID",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "完成上传",
+                        "name": "req",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/ginupload.completeUploadRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/gincontext.DtoRender"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/ginupload.fileDetailResponse"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                }
+            }
+        },
+        "/uploads/{uploadID}/parts": {
+            "get": {
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "上传任务"
+                ],
+                "summary": "列出已上传分片",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "上传任务ID",
+                        "name": "uploadID",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "integer",
+                        "description": "单页最大分片数",
+                        "name": "max_parts",
+                        "in": "query"
+                    },
+                    {
+                        "type": "integer",
+                        "description": "从该分片号之后继续列举",
+                        "name": "part_number_marker",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/gincontext.DtoRender"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/ginupload.listPartsResponse"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                }
+            },
+            "post": {
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "上传任务"
+                ],
+                "summary": "获取上传分片地址",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "上传任务ID",
+                        "name": "uploadID",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "分片上传",
+                        "name": "req",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/ginupload.presignPartRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/gincontext.DtoRender"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/ginupload.presignURLResponse"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                }
+            }
+        },
+        "/uploads/{uploadID}/presign-url": {
+            "post": {
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "上传任务"
+                ],
+                "summary": "获取预签名直传地址",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "上传任务ID",
+                        "name": "uploadID",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/gincontext.DtoRender"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/ginupload.presignURLResponse"
+                                        }
+                                    }
+                                }
+                            ]
                         }
                     }
                 }
@@ -3613,7 +3583,7 @@ const docTemplatedemo = `{
                 }
             }
         },
-        "ginupload.completeMultipartRequest": {
+        "ginupload.completeUploadRequest": {
             "type": "object",
             "properties": {
                 "parts": {
@@ -3625,63 +3595,35 @@ const docTemplatedemo = `{
                 }
             }
         },
-        "ginupload.createMultipartRequest": {
+        "ginupload.createUploadRequest": {
             "type": "object",
             "required": [
-                "content_hash",
-                "name",
-                "size"
+                "mode"
             ],
             "properties": {
-                "content_hash": {
-                    "description": "内容哈希",
+                "expected_hash": {
+                    "description": "可选预期内容哈希",
                     "type": "string"
                 },
-                "mime_type": {
-                    "description": "MIME类型",
-                    "type": "string"
+                "expected_size": {
+                    "description": "可选预期大小(字节)",
+                    "type": "integer"
+                },
+                "mode": {
+                    "description": "上传模式",
+                    "type": "string",
+                    "enum": [
+                        "multipart",
+                        "presigned"
+                    ]
                 },
                 "name": {
                     "description": "文件名",
                     "type": "string"
                 },
-                "size": {
-                    "description": "文件大小(字节)",
-                    "type": "integer"
-                }
-            }
-        },
-        "ginupload.createMultipartResponse": {
-            "type": "object",
-            "properties": {
-                "file_id": {
-                    "description": "文件ID",
+                "scene": {
+                    "description": "业务场景",
                     "type": "string"
-                },
-                "multipart_upload_id": {
-                    "description": "上传会话ID",
-                    "type": "string"
-                }
-            }
-        },
-        "ginupload.existsByHashRequest": {
-            "type": "object",
-            "required": [
-                "content_hash"
-            ],
-            "properties": {
-                "content_hash": {
-                    "description": "内容哈希",
-                    "type": "string"
-                }
-            }
-        },
-        "ginupload.existsByHashResponse": {
-            "type": "object",
-            "properties": {
-                "exists": {
-                    "description": "是否存在",
-                    "type": "boolean"
                 }
             }
         },
@@ -3704,49 +3646,20 @@ const docTemplatedemo = `{
                     "description": "MIME类型",
                     "type": "string"
                 },
-                "multipart_upload_id": {
-                    "description": "上传会话ID(仅分片上传时有值)",
-                    "type": "string"
-                },
                 "name": {
                     "description": "文件名",
+                    "type": "string"
+                },
+                "scene": {
+                    "description": "业务场景",
                     "type": "string"
                 },
                 "size": {
                     "description": "文件大小(字节)",
                     "type": "integer"
                 },
-                "status": {
-                    "description": "文件状态",
-                    "type": "string"
-                },
-                "storage_uri": {
-                    "description": "存储URI",
-                    "type": "string"
-                },
                 "updated_at": {
                     "description": "更新时间(RFC3339)",
-                    "type": "string"
-                }
-            }
-        },
-        "ginupload.fileRecordResponse": {
-            "type": "object",
-            "properties": {
-                "file_id": {
-                    "description": "文件ID",
-                    "type": "string"
-                },
-                "mime_type": {
-                    "description": "MIME类型",
-                    "type": "string"
-                },
-                "name": {
-                    "description": "文件名",
-                    "type": "string"
-                },
-                "status": {
-                    "description": "文件状态(pending/uploading/completed/failed/aborted)",
                     "type": "string"
                 }
             }
@@ -3812,12 +3725,57 @@ const docTemplatedemo = `{
             "type": "object",
             "properties": {
                 "etag": {
-                    "description": "分片 ETag（内容 MD5），complete 时回传",
+                    "description": "分片 ETag，complete 时回传",
                     "type": "string"
                 },
                 "part_number": {
                     "description": "分片编号",
                     "type": "integer"
+                }
+            }
+        },
+        "ginupload.uploadDetailResponse": {
+            "type": "object",
+            "properties": {
+                "completed_at": {
+                    "description": "完成时间(RFC3339)",
+                    "type": "string"
+                },
+                "expected_hash": {
+                    "description": "预期内容哈希",
+                    "type": "string"
+                },
+                "expected_size": {
+                    "description": "预期字节数",
+                    "type": "integer"
+                },
+                "expires_at": {
+                    "description": "上传截止时间(RFC3339)",
+                    "type": "string"
+                },
+                "file_id": {
+                    "description": "结果文件ID(完成后)",
+                    "type": "string"
+                },
+                "mode": {
+                    "description": "上传模式",
+                    "type": "string"
+                },
+                "name": {
+                    "description": "文件名",
+                    "type": "string"
+                },
+                "scene": {
+                    "description": "业务场景",
+                    "type": "string"
+                },
+                "status": {
+                    "description": "任务状态",
+                    "type": "string"
+                },
+                "upload_id": {
+                    "description": "上传任务ID",
+                    "type": "string"
                 }
             }
         },

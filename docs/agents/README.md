@@ -17,6 +17,7 @@
 | [api-conventions.md](./api-conventions.md) | 路由路径规范、路由注册、Swagger 注解 | 新增或修改接口时 |
 | [testing.md](./testing.md) | 测试文件组织、测试环境初始化、断言写法 | 编写测试时 |
 | [golib.md](./golib.md) | golib 公共组件库能力说明：项目内封装层、golib 组件速查（已用/可用）、驱动注册、内置表与升级约定 | 写新功能、引入通用组件前（能力复用） |
+| [filestore-migration.md](./filestore-migration.md) | filestore v1.43.5/v1.43.6 两表 → v1.43.7 全局去重三表的离线迁移流程（Precheck/Apply/Verify/Switch）、异常处理与回退 | 升级 golib 后启动报 `legacy or mixed schema`、迁移旧库时 |
 | [iam.md](./iam.md) | 可选接入 ark-iam（可选接入 disabled/rp 两态）：rp 对接外部 ark-iam 做 OIDC 本地验签、`biz_iam_user_map` 身份映射（(issuer,iam_user_id) 复合键）、OIDC 鉴权中间件 | 接入 / 启停 rp、排查鉴权与登录时 |
 | [toolchain.md](./toolchain.md) | 依赖、API 文档、代码生成、存储、链路追踪、日志等工具选型 | 引入或替换组件时 |
 

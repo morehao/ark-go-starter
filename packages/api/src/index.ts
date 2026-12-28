@@ -19,9 +19,7 @@ import type {
   DictTypeCreateReq,
   DictTypeListResult,
   DictTypeUpdateReq,
-  ExistsByHashResp,
   FileDetail,
-  FileRecord,
   ListPartsResp,
   PageQuery,
   PageResult,
@@ -35,6 +33,7 @@ import type {
   SettingListResult,
   SettingUpdateReq,
   StatusUpdateReq,
+  UploadDetail,
 } from '@ark-go-starter/types'
 
 export const http = axios.create({
@@ -449,21 +448,21 @@ export function getAsyncStats() {
 // ============================ 文件上传 Files ============================
 
 /**
- * 上传单个文件 POST /demo/files（multipart，字段 file / content_hash）。
+ * 上传单个文件 POST /demo/files（multipart，字段 file / content_hash 可选）。
  *
- * contentHash 必填：后端 UploadRequest 上是 binding:"required"，缺失时接口稳定返回
- * {"code":-1,"msg":"content_hash is required"}；而且当传入值恰好是 64 位 hex 时，
- * filestore 会校验它与实际内容一致（不一致返回 content hash mismatch）。
- * 因此调用方必须传真实 SHA-256（见 demo-web 的 Files 页 sha256Hex）。
+ * golib v1.43.7 起 content_hash 只是可选的预期值：服务端会读取并校验实际内容，
+ * 以实测内容计算权威的 SHA-256 / size / MIME，并返回 fileDetailResponse。
+ * 传入的 content_hash 若与实际内容不一致会被拒绝（HTTP 409 + content hash mismatch）；
+ * 不传时服务端同样会完整计算并保存内容哈希。
  *
  * 单独放宽超时（全局 10s 对大文件不够）：上传超时会让浏览器中断请求，
  * 后端可能已落盘但前端拿不到结果，形成"看起来失败、实际成功"的脏状态。
  */
-export function uploadFile(file: File, contentHash: string) {
+export function uploadFile(file: File, expectedHash?: string) {
   const form = new FormData()
   form.append('file', file)
-  form.append('content_hash', contentHash)
-  return request<FileRecord>({
+  if (expectedHash) form.append('content_hash', expectedHash)
+  return request<FileDetail>({
     url: '/demo/files',
     method: 'post',
     data: form,
@@ -472,15 +471,7 @@ export function uploadFile(file: File, contentHash: string) {
   })
 }
 
-/** 文件记录（上传成功后返回的窄字段） GET /demo/files/{id} 的旧调用点保留 */
-export function getFile(id: string) {
-  return request<FileRecord>({
-    url: `/demo/files/${id}`,
-    method: 'get',
-  })
-}
-
-/** 文件完整详情 GET /demo/files/{id}（含 content_hash/size/storage_uri/时间等全量字段） */
+/** 文件详情 GET /demo/files/{id}（fileDetailResponse：content_hash/name/scene/size/mime_type/时间） */
 export function getFileDetail(id: string) {
   return request<FileDetail>({
     url: `/demo/files/${id}`,
@@ -488,30 +479,16 @@ export function getFileDetail(id: string) {
   })
 }
 
-/**
- * 列举分片会话已上传分片 GET /demo/files/{id}/parts。
- * 仅分片上传（> 8 MB）产生的文件有意义；普通上传/已合并后可能为空或报错，属正常。
- * maxParts / partNumberMarker 为可选分页参数（后端 snake_case）。
- */
-export function listFileParts(
-  id: string,
-  params: { maxParts?: number; partNumberMarker?: number } = {},
-) {
-  const query: Record<string, unknown> = {}
-  if (params.maxParts !== undefined) query.max_parts = params.maxParts
-  if (params.partNumberMarker !== undefined) query.part_number_marker = params.partNumberMarker
-  return request<ListPartsResp>({
-    url: `/demo/files/${id}/parts`,
-    method: 'get',
-    params: query,
-  })
+/** 文件详情 GET /demo/files/{id}（getFileDetail 的别名，保留旧调用点） */
+export function getFile(id: string) {
+  return getFileDetail(id)
 }
 
 // ---------------------------- serve / redirect URL 拼装 ----------------------------
 //
 // 这几条不是业务 JSON 接口，而是「浏览器直接导航/下载」的端点（serve 直出文件流、redirect 302 跳转）。
 // 因此不做 axios 请求，只拼出同源相对路径交给 <a download> / window.open。
-// query 形式兼容 file_id 或 storage_uri（见 ginupload getFileQueryRequest）。
+// golib v1.43.7 起只保留路径形式（按文件 ID）；query 形式的 /files/serve|redirect 已删除。
 
 /** serve 直出（路径参数） URL：GET /demo/files/{id}/serve（仅 local 驱动有效） */
 export function serveFileURL(id: string): string {
@@ -521,22 +498,6 @@ export function serveFileURL(id: string): string {
 /** redirect 302（路径参数） URL：GET /demo/files/{id}/redirect */
 export function redirectFileURL(id: string): string {
   return `/v1/demo/files/${id}/redirect`
-}
-
-/** serve 直出（query 形式） URL：GET /demo/files/serve?file_id= 或 ?storage_uri= */
-export function serveFileURLByQuery(q: { fileId?: string; storageUri?: string }): string {
-  const search = new URLSearchParams()
-  if (q.fileId) search.set('file_id', q.fileId)
-  if (q.storageUri) search.set('storage_uri', q.storageUri)
-  return `/v1/demo/files/serve?${search.toString()}`
-}
-
-/** redirect 302（query 形式） URL：GET /demo/files/redirect?file_id= 或 ?storage_uri= */
-export function redirectFileURLByQuery(q: { fileId?: string; storageUri?: string }): string {
-  const search = new URLSearchParams()
-  if (q.fileId) search.set('file_id', q.fileId)
-  if (q.storageUri) search.set('storage_uri', q.storageUri)
-  return `/v1/demo/files/redirect?${search.toString()}`
 }
 
 /** 删除文件 DELETE /demo/files/{id} */
@@ -555,31 +516,25 @@ export function presignDownload(id: string) {
   })
 }
 
-// ---------------------------- 分片上传（multipart） ----------------------------
+// ---------------------------- 上传任务（multipart / presigned） ----------------------------
 //
-// 契约来源：golib biz/gserver/ginupload router.go 的 /files/multipart 子资源。
-// 流程：创建会话 → 逐片取预签名地址并直传 → complete 合并；失败用 abort 清理。
-// 与普通上传的关键差异：create 时必须带**整个文件**的 SHA-256（后端按它去重），
-// 因此调用方需要增量计算摘要，不能一次性 arrayBuffer（见 demo-web Files 页）。
+// 契约来源：golib biz/gserver/ginupload router.go 的 /uploads 资源。
+// 流程：创建上传任务（multipart / presigned）→ 逐片取预签名地址直传（或 presigned 一次性直传）→ complete；
+// 失败用 abort 清理。上传任务的路径参数是 upload_id（不再是 file_id）；file_id 完成后由响应/任务详情返回。
+// expected_hash / expected_size 均为可选预期值：服务端在 complete 时回读实测并比对。
 
-/** 分片上传创建请求体（POST /demo/files/multipart，字段均必填） */
-export interface MultipartCreateReq {
-  // 整个文件的 SHA-256（小写 hex），后端据此做内容去重；同内容已存在时返回 HTTP 409
-  content_hash: string
+/** 上传任务创建请求体（POST /demo/uploads） */
+export interface UploadCreateReq {
+  // 上传模式：multipart（分片）/ presigned（预签名直传）
+  mode: 'multipart' | 'presigned'
   // 文件名
   name: string
-  // 文件大小（字节）；complete 时后端会与实际合并结果对账，不一致报 size mismatch
-  size: number
-  // MIME 类型（可空，缺省 application/octet-stream）
-  mime_type?: string
-}
-
-/** 分片上传会话（createMultipartUpload 返回） */
-export interface MultipartCreateResp {
-  // 文件 ID；parts/complete/abort 的路径参数都用它
-  file_id: string
-  // 上传会话 ID（golib v1.43.5 起字段名 multipart_upload_id；local 驱动为分片目录名，仅诊断用）
-  multipart_upload_id: string
+  // 业务场景（可选）
+  scene?: string
+  // 整个文件的 SHA-256（小写 hex，可选预期值；服务端 complete 时与实际内容比对）
+  expected_hash?: string
+  // 文件大小（字节，可选预期值；complete 时与实际大小对账，不一致报 size mismatch）
+  expected_size?: number
 }
 
 /** 单个分片信息：complete 时回传，etag 来自分片 PUT 的响应 */
@@ -590,64 +545,92 @@ export interface MultipartPart {
   etag: string
 }
 
-/** 创建分片上传会话 POST /demo/files/multipart */
-export function createMultipartUpload(req: MultipartCreateReq) {
-  return request<MultipartCreateResp>({
-    url: '/demo/files/multipart',
+/** 创建上传任务 POST /demo/uploads */
+export function createUpload(req: UploadCreateReq) {
+  return request<UploadDetail>({
+    url: '/demo/uploads',
     method: 'post',
     data: req,
   })
 }
 
+/** 查询上传任务详情 GET /demo/uploads/{uploadID} */
+export function getUploadDetail(uploadID: string) {
+  return request<UploadDetail>({
+    url: `/demo/uploads/${uploadID}`,
+    method: 'get',
+  })
+}
+
 /**
- * 获取单个分片的预签名上传地址 POST /demo/files/multipart/{fileID}/parts。
+ * 获取预签名直传地址 POST /demo/uploads/{uploadID}/presign-url（仅 presigned 模式任务）。
+ *
+ * 返回的 url/method/headers 必须原样使用；直传完成后调用 completeUpload 完成登记。
+ */
+export function presignUploadPut(uploadID: string) {
+  return request<PresignURLResp>({
+    url: `/demo/uploads/${uploadID}/presign-url`,
+    method: 'post',
+  })
+}
+
+/**
+ * 获取单个分片的预签名上传地址 POST /demo/uploads/{uploadID}/parts（仅 multipart 模式任务）。
  *
  * 返回的 url/method/headers 必须原样使用：headers 是签名覆盖的头（S3 场景下漏发
  * 会得到 SignatureDoesNotMatch）。本地驱动的 url 是配置项 base_url 拼出的后端绝对
  * 地址，浏览器跨源直传会被 CORS 预检拦下；demo-web 侧会把它改写成同源相对路径再
  * PUT（见 pages/Files/multipart.ts 的 toSameOriginURL 说明）。
  */
-export function presignUploadPart(fileID: string, partNumber: number) {
+export function presignUploadPart(uploadID: string, partNumber: number) {
   return request<PresignURLResp>({
-    url: `/demo/files/multipart/${fileID}/parts`,
+    url: `/demo/uploads/${uploadID}/parts`,
     method: 'post',
     data: { part_number: partNumber },
   })
 }
 
-/** 完成分片上传（服务端按 parts 顺序合并） POST /demo/files/multipart/{fileID}/complete */
-export function completeMultipartUpload(fileID: string, parts: MultipartPart[]) {
-  return request<FileRecord>({
-    url: `/demo/files/multipart/${fileID}/complete`,
+/**
+ * 列举上传任务已上传分片 GET /demo/uploads/{uploadID}/parts（仅 multipart 模式任务）。
+ * maxParts / partNumberMarker 为可选分页参数（后端 snake_case）。
+ */
+export function listUploadParts(
+  uploadID: string,
+  params: { maxParts?: number; partNumberMarker?: number } = {},
+) {
+  const query: Record<string, unknown> = {}
+  if (params.maxParts !== undefined) query.max_parts = params.maxParts
+  if (params.partNumberMarker !== undefined) query.part_number_marker = params.partNumberMarker
+  return request<ListPartsResp>({
+    url: `/demo/uploads/${uploadID}/parts`,
+    method: 'get',
+    params: query,
+  })
+}
+
+/**
+ * 完成上传任务 POST /demo/uploads/{uploadID}/complete。
+ * multipart 模式按 parts 顺序合并；presigned 模式无需 parts（发送空对象）。
+ * 返回最终文件详情（fileDetailResponse）。
+ */
+export function completeUpload(uploadID: string, parts?: MultipartPart[]) {
+  return request<FileDetail>({
+    url: `/demo/uploads/${uploadID}/complete`,
     method: 'post',
-    data: { parts },
-    // 服务端要把所有分片合并成最终对象，超大文件合并耗时可能超过全局 10s 超时
+    data: parts ? { parts } : {},
+    // 服务端要把所有分片合并成最终对象并回读校验，超大文件耗时可能超过全局 10s 超时
     timeout: 120000,
   })
 }
 
 /**
- * 取消分片上传并清理已写入的分片 DELETE /demo/files/multipart/{fileID}。
- * 仅在上传失败/用户取消时调用；complete 成功后会话已被服务端清理，再 abort 会报错。
+ * 取消上传任务 DELETE /demo/uploads/{uploadID}。
+ * 仅在上传失败/用户取消时调用；complete 成功后再 abort 会因任务非 uploading 报错。
  */
-export function abortMultipartUpload(fileID: string) {
+export function abortUpload(uploadID: string) {
   return request<unknown>({
-    url: `/demo/files/multipart/${fileID}`,
+    url: `/demo/uploads/${uploadID}`,
     method: 'delete',
-  })
-}
-
-/**
- * 按内容哈希查重 POST /demo/files/exists-by-hash（原 /files/check-exist，golib v1.43.5 起改名）。
- *
- * 响应只含 { exists }，不再返回文件详情：命中只代表「内容已存在」，golib 没有公开的
- * HTTP 秒传路由（复用需要 UploadByHash 授权），因此不能凭它直接复用某个 file_id。
- */
-export function existsByHash(contentHash: string) {
-  return request<ExistsByHashResp>({
-    url: '/demo/files/exists-by-hash',
-    method: 'post',
-    data: { content_hash: contentHash },
   })
 }
 

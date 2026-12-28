@@ -6,7 +6,6 @@ import {
   Input,
   Popconfirm,
   Space,
-  Tag,
   Tooltip,
   Upload,
   type UploadProps,
@@ -18,40 +17,22 @@ import {
   serveFileURL,
   uploadFile,
 } from '@ark-go-starter/api'
-import type { FileDetail, FileRecord } from '@ark-go-starter/types'
+import type { FileDetail } from '@ark-go-starter/types'
 import { localizeError } from '../../utils/errorMessage'
 import {
   MULTIPART_THRESHOLD_BYTES,
-  MultipartContentExistsError,
   uploadMultipartFile,
   type MultipartProgress,
 } from './multipart'
 import AccessMethods from './AccessMethods'
 import PartsDebug from './PartsDebug'
 
-/** 文件状态到中文文案 + Tag 颜色的映射（仅状态展示使用语义色） */
-const STATUS_MAP: Record<string, { text: string; color: string }> = {
-  completed: { text: '已完成', color: tokens.success },
-  pending: { text: '待处理', color: tokens.textSecondary },
-  uploading: { text: '上传中', color: tokens.warning },
-  failed: { text: '失败', color: tokens.error },
-  aborted: { text: '已中止', color: tokens.error },
-}
-
-/** 文件状态渲染为带色 Tag */
-function renderStatus(status: string) {
-  const meta = STATUS_MAP[status]
-  if (!meta) return <Tag>{status || '-'}</Tag>
-  return <Tag color={meta.color}>{meta.text}</Tag>
-}
-
 /**
  * 计算小文件的 SHA-256（小写 hex），仅供普通上传路径使用。
  *
- * 后端 POST /v1/demo/files 的 content_hash 是必填项（ginupload.UploadRequest 上
- * binding:"required"）；且当传入值恰好是 64 位 hex 时，filestore 会校验它与实际内容一致
- * （不一致报 content_hash does not match uploaded content）。因此这里必须传真实摘要：
- * 传空 → content_hash is required；传假值 → 失去去重语义、甚至被拒。
+ * golib v1.43.7 起 content_hash 是可选预期值：服务端会读取并校验实际内容、自行计算权威
+ * SHA-256 / size / MIME；提交真实摘要会作为预期值在服务端比对（不一致拒绝，409）。
+ * 这里仍计算并提交，用于演示「可选预期值校验」；不传也可以正常上传。
  *
  * 限制：crypto.subtle.digest 需要一次性读入整个文件，内存占用与文件同量级；
  * 因此超过 {@link MULTIPART_THRESHOLD_BYTES} 的文件走分片上传（见 ./multipart.ts，
@@ -98,6 +79,8 @@ export default function FilesPage() {
   const [queryId, setQueryId] = useState('')
   // 详情查询中状态
   const [detailLoading, setDetailLoading] = useState(false)
+  // 最近一次分片上传任务 ID（供「上传任务调试」默认带入）
+  const [lastUploadId, setLastUploadId] = useState<string>('')
 
   /** 拉取并填充详情区（供上传成功、刷新、按 ID 查询复用） */
   const loadDetail = async (fileId: string, silent = false) => {
@@ -125,34 +108,27 @@ export default function FilesPage() {
 
   // customRequest：接管 antd Upload 的上传流程。
   // - 小文件（≤ 8 MiB）：先算摘要 → 普通上传（服务端流式落盘）；
-  // - 大文件（> 8 MiB）：走 multipart 分片上传，摘要增量计算、分片逐片直传，
+  // - 大文件（> 8 MiB）：走 /uploads 上传任务（multipart），摘要增量计算、分片逐片直传，
   //   避免 crypto.subtle 把整个文件读进内存（见 ./multipart.ts）。
   //
-  // golib v1.43.5 起没有公开的 HTTP 秒传路由：`POST /files/exists-by-hash` 只回
-  // {exists}，命中不代表可以复用某个 file_id。因此这里不再做「秒传探测 → 直接复用」：
-  // 普通上传会由服务端按 content_hash 自动复用已有 blob 并新建一条逻辑文件；
-  // 分片会话创建返回 409（同内容已存在）时，回退到普通上传拿新 file_id。
+  // golib v1.43.7 起全局去重在服务端登记 Blob 时完成：普通上传与上传任务 complete 都会
+  // 按内容哈希复用已有 Blob、并各自新建一条逻辑 File（新 file_id）；CreateUpload 不再因
+  // 内容已存在返回 409，因此无需「秒传探测 / 409 回退普通上传」分支。
   const customRequest: UploadProps['customRequest'] = async (options) => {
     const file = options.file as File
     setUploading(true)
     setProgressText(null)
     try {
-      let uploadedRecord: FileRecord
+      let uploadedRecord: FileDetail
       if (file.size > MULTIPART_THRESHOLD_BYTES) {
-        try {
-          const result = await uploadMultipartFile(file, handleMultipartProgress)
-          uploadedRecord = result.file
-          message.success(`上传成功（分片上传 ${result.partsTotal} 片）`)
-        } catch (e) {
-          if (!(e instanceof MultipartContentExistsError)) throw e
-          // 创建分片会话返回 409：同 content_hash 的内容已存在。没有 HTTP 秒传路由可复用，
-          // 改走普通上传 POST /files —— 服务端复用已有 blob、新建一条逻辑文件并返回新 file_id。
-          uploadedRecord = await uploadFile(file, e.contentHash)
-          message.success('上传成功（内容已存在，已复用已有内容）')
-        }
+        const result = await uploadMultipartFile(file, handleMultipartProgress)
+        uploadedRecord = result.file
+        setLastUploadId(result.uploadId)
+        message.success(`上传成功（分片上传 ${result.partsTotal} 片）`)
       } else {
         const hash = await sha256Hex(file)
         uploadedRecord = await uploadFile(file, hash)
+        setLastUploadId('')
         message.success('上传成功')
       }
       // 上传成功后自动拉取完整详情填充详情区（详情失败时用上传返回的窄记录兜底回调）
@@ -211,7 +187,7 @@ export default function FilesPage() {
   return (
     <PageContainer
       title="文件上传"
-      description="演示 golib ginupload 的完整路由能力：普通上传 / 分片上传（> 8 MB 自动分片）、文件详情、四种取回方式（serve / redirect / presign-url / query）与分片会话调试"
+      description="演示 golib ginupload 的完整路由能力：普通上传 / 上传任务分片上传（> 8 MB 自动分片）、文件详情、三种取回方式（serve / redirect / presign-url）与上传任务调试"
     >
       <Space orientation="vertical" size="large" style={{ width: '100%' }}>
         {/* ① 上传区 */}
@@ -257,6 +233,7 @@ export default function FilesPage() {
               </Tooltip>
             </Descriptions.Item>
             <Descriptions.Item label="文件名">{detail.name || '-'}</Descriptions.Item>
+            <Descriptions.Item label="业务场景">{detail.scene || '-'}</Descriptions.Item>
             <Descriptions.Item label="文件大小">
               {formatSize(detail.size)}
               <span style={{ color: tokens.textPlaceholder, marginLeft: 8 }}>
@@ -264,29 +241,6 @@ export default function FilesPage() {
               </span>
             </Descriptions.Item>
             <Descriptions.Item label="MIME 类型">{detail.mime_type || '-'}</Descriptions.Item>
-            <Descriptions.Item label="存储 URI">
-              <Tooltip title={detail.storage_uri}>
-                <span
-                  style={{
-                    ...monoStyle,
-                    display: 'inline-block',
-                    maxWidth: '100%',
-                    overflow: 'hidden',
-                    textOverflow: 'ellipsis',
-                    whiteSpace: 'nowrap',
-                    verticalAlign: 'bottom',
-                  }}
-                >
-                  {detail.storage_uri || '-'}
-                </span>
-              </Tooltip>
-            </Descriptions.Item>
-            {detail.multipart_upload_id ? (
-              <Descriptions.Item label="上传会话 ID">
-                <span style={monoStyle}>{detail.multipart_upload_id}</span>
-              </Descriptions.Item>
-            ) : null}
-            <Descriptions.Item label="状态">{renderStatus(detail.status)}</Descriptions.Item>
             <Descriptions.Item label="创建时间">{detail.created_at || '-'}</Descriptions.Item>
             <Descriptions.Item label="更新时间">{detail.updated_at || '-'}</Descriptions.Item>
             <Descriptions.Item label="操作">
@@ -329,12 +283,11 @@ export default function FilesPage() {
           <AccessMethods
             key={detail.file_id}
             fileId={detail.file_id}
-            storageUri={detail.storage_uri}
           />
         ) : null}
 
-        {/* ④ 分片会话调试（key 随当前详情 id 变化以重置输入与列举结果） */}
-        <PartsDebug key={detail?.file_id ?? '__empty__'} defaultFileId={detail?.file_id ?? ''} />
+        {/* ④ 上传任务调试（key 随最近一次分片上传任务变化以重置输入与结果） */}
+        <PartsDebug key={lastUploadId || '__empty__'} defaultUploadId={lastUploadId} />
       </Space>
     </PageContainer>
   )

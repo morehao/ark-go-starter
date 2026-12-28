@@ -1,62 +1,93 @@
 import { useState } from 'react'
-import { App, Button, Input, InputNumber, Space, Table, Tooltip, type TableColumnsType } from 'antd'
+import {
+  App,
+  Button,
+  Descriptions,
+  Input,
+  InputNumber,
+  Space,
+  Table,
+  Tooltip,
+  type TableColumnsType,
+} from 'antd'
 import { tokens } from '@ark-go-starter/ui'
-import { listFileParts } from '@ark-go-starter/api'
-import type { ListPartsResp, MultipartPartInfo } from '@ark-go-starter/types'
+import { getUploadDetail, listUploadParts } from '@ark-go-starter/api'
+import type { ListPartsResp, MultipartPartInfo, UploadDetail } from '@ark-go-starter/types'
 import { localizeError } from '../../utils/errorMessage'
 
-/** 等宽字体样式（file_id 专用） */
+/** 等宽字体样式（upload_id / hash 专用） */
 const monoStyle = { fontFamily: 'ui-monospace, monospace' as const }
 
+/** 上传任务信息区标签列样式 */
+const labelStyle = { width: 140, color: tokens.textSecondary }
+
 export interface PartsDebugProps {
-  // 默认带入的 file_id（当前详情 id；无详情时为空，可手工输入）
-  defaultFileId: string
+  // 默认带入的 upload_id（最近一次分片上传任务；无则空，可手工输入）
+  defaultUploadId: string
+}
+
+/** 渲染可能为空的文本字段 */
+function textOrDash(value?: string | number | null): string | number {
+  if (value === undefined || value === null || value === '') return '-'
+  return value
 }
 
 /**
- * ④ 分片会话调试：调用 GET /demo/files/{id}/parts 列举已上传分片。
- * 普通上传的文件没有分片会话，会返回空列表或报错，此时用中文空态/提示说明。
+ * ④ 上传任务调试：调用 GET /demo/uploads/{uploadID} 查看任务详情，
+ * 并对 multipart 任务调用 GET /demo/uploads/{uploadID}/parts 列举已上传分片。
+ *
+ * 普通上传（POST /files）不产生上传任务，没有 upload_id 可查；分片任务完成后
+ * 存储端会话可能已清理，此时任务详情仍可查、分片列表会报错/为空，属正常。
  */
-export default function PartsDebug({ defaultFileId }: PartsDebugProps) {
+export default function PartsDebug({ defaultUploadId }: PartsDebugProps) {
   const { message } = App.useApp()
-  // 目标 file_id（默认带入当前详情 id）
-  const [fileId, setFileId] = useState(defaultFileId)
+  // 目标 upload_id（默认带入最近一次分片上传任务）
+  const [uploadId, setUploadId] = useState(defaultUploadId)
   // 单页最大条数（可选）
   const [maxParts, setMaxParts] = useState<number | null>(null)
   // 分页游标（可选）
   const [partNumberMarker, setPartNumberMarker] = useState<number | null>(null)
   // 列举结果
   const [result, setResult] = useState<ListPartsResp | null>(null)
+  // 上传任务详情（uploadDetailResponse）
+  const [task, setTask] = useState<UploadDetail | null>(null)
   // 请求中状态
   const [loading, setLoading] = useState(false)
-  // 是否已查询过（用于空态文案与「不是分片上传」提示的区分）
+  // 是否已查询过（用于空态文案区分）
   const [queried, setQueried] = useState(false)
 
-  /** 列举分片（marker 传入时用于「下一页」） */
-  const runList = async (marker?: number) => {
-    const id = fileId.trim()
+  /** 查询上传任务详情，并对 multipart 任务列举已上传分片 */
+  const runQuery = async (marker?: number) => {
+    const id = uploadId.trim()
     if (!id) {
-      message.warning('请输入文件 ID')
+      message.warning('请输入上传任务 ID')
       return
     }
     setLoading(true)
     try {
-      const data = await listFileParts(id, {
-        maxParts: maxParts ?? undefined,
-        partNumberMarker: marker ?? partNumberMarker ?? undefined,
-      })
-      setResult(data)
-      setQueried(true)
-      if (!data.parts.length) {
-        message.info('该文件不是分片上传，无分片可列举')
+      const detail = await getUploadDetail(id)
+      setTask(detail)
+      if (detail.mode === 'multipart') {
+        try {
+          const data = await listUploadParts(id, {
+            maxParts: maxParts ?? undefined,
+            partNumberMarker: marker ?? partNumberMarker ?? undefined,
+          })
+          setResult(data)
+        } catch (e) {
+          // 分片会话已结束（完成/过期/取消）或存储端不支持列举时，任务详情仍展示
+          setResult(null)
+          message.info(localizeError(e, '该上传任务无法列举分片（会话已结束或不是分片上传）'))
+        }
+      } else {
+        setResult(null)
       }
+      setQueried(true)
     } catch (e) {
-      // 普通上传文件列举分片会报错，按「不是分片上传」提示，避免把后端英文原文暴露给用户
+      setTask(null)
       setResult(null)
       setQueried(true)
-      message.info(
-        localizeError(e, '该文件不是分片上传，无分片可列举'),
-      )
+      message.error(localizeError(e, '上传任务不存在或已删除'))
     } finally {
       setLoading(false)
     }
@@ -66,7 +97,7 @@ export default function PartsDebug({ defaultFileId }: PartsDebugProps) {
   const handleNextPage = () => {
     if (!result?.next_part_number_marker) return
     setPartNumberMarker(result.next_part_number_marker)
-    void runList(result.next_part_number_marker)
+    void runQuery(result.next_part_number_marker)
   }
 
   const columns: TableColumnsType<MultipartPartInfo> = [
@@ -90,15 +121,16 @@ export default function PartsDebug({ defaultFileId }: PartsDebugProps) {
 
   return (
     <Space orientation="vertical" size="middle" style={{ width: '100%' }}>
-      <div style={{ color: tokens.text, fontSize: tokens.fontSizeBody, fontWeight: 500 }}>分片会话调试</div>
+      <div style={{ color: tokens.text, fontSize: tokens.fontSizeBody, fontWeight: 500 }}>上传任务调试</div>
       <Space wrap align="end">
         <div>
-          <div style={{ color: tokens.textSecondary, fontSize: tokens.fontSizeTag, marginBottom: 4 }}>文件 ID</div>
+          <div style={{ color: tokens.textSecondary, fontSize: tokens.fontSizeTag, marginBottom: 4 }}>上传任务 ID</div>
           <Input
-            placeholder="输入要列举分片的文件 ID"
-            value={fileId}
+            placeholder="输入要查询的上传任务 ID"
+            value={uploadId}
             allowClear
-            onChange={(e) => setFileId(e.target.value)}
+            onChange={(e) => setUploadId(e.target.value)}
+            onPressEnter={() => void runQuery()}
             style={{ ...monoStyle, width: 320 }}
           />
         </div>
@@ -124,11 +156,43 @@ export default function PartsDebug({ defaultFileId }: PartsDebugProps) {
             style={{ width: 140 }}
           />
         </div>
-        <Button type="primary" loading={loading} onClick={() => void runList()}>
-          列举分片
+        <Button type="primary" loading={loading} onClick={() => void runQuery()}>
+          查询上传任务
         </Button>
       </Space>
 
+      {task ? (
+        <Descriptions
+          bordered
+          column={1}
+          size="small"
+          title="上传任务信息"
+          styles={{ label: labelStyle }}
+        >
+          <Descriptions.Item label="上传任务 ID">
+            <span style={monoStyle}>{task.upload_id}</span>
+          </Descriptions.Item>
+          <Descriptions.Item label="文件 ID">
+            <span style={monoStyle}>{textOrDash(task.file_id)}</span>
+          </Descriptions.Item>
+          <Descriptions.Item label="模式">{textOrDash(task.mode)}</Descriptions.Item>
+          <Descriptions.Item label="状态">{textOrDash(task.status)}</Descriptions.Item>
+          <Descriptions.Item label="文件名">{textOrDash(task.name)}</Descriptions.Item>
+          <Descriptions.Item label="业务场景">{textOrDash(task.scene)}</Descriptions.Item>
+          <Descriptions.Item label="预期内容哈希">
+            <Tooltip title={task.expected_hash}>
+              <span style={{ ...monoStyle, wordBreak: 'break-all' }}>
+                {textOrDash(task.expected_hash)}
+              </span>
+            </Tooltip>
+          </Descriptions.Item>
+          <Descriptions.Item label="预期文件大小">{textOrDash(task.expected_size)}</Descriptions.Item>
+          <Descriptions.Item label="截止时间">{textOrDash(task.expires_at)}</Descriptions.Item>
+          <Descriptions.Item label="完成时间">{textOrDash(task.completed_at)}</Descriptions.Item>
+        </Descriptions>
+      ) : null}
+
+      <div style={{ color: tokens.textSecondary, fontSize: tokens.fontSizeTag }}>已上传分片</div>
       <Table<MultipartPartInfo>
         rowKey="part_number"
         size="small"
@@ -139,7 +203,7 @@ export default function PartsDebug({ defaultFileId }: PartsDebugProps) {
         scroll={{ x: 420 }}
         pagination={false}
         locale={{
-          emptyText: queried ? '该文件不是分片上传，无分片可列举' : '尚未列举分片',
+          emptyText: queried ? '无分片可列举（非分片任务或会话已结束）' : '尚未查询上传任务',
         }}
       />
 

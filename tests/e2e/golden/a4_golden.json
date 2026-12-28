@@ -332,24 +332,6 @@
       "httpStatus": 200
     },
     {
-      "id": "upload_check_exist",
-      "kind": "negative",
-      "method": "POST",
-      "path": "/files/exists-by-hash",
-      "code": -1,
-      "message": "Key: 'existsByHashRequest.ContentHash' Error:Field validation for 'ContentHash' failed on the 'required' tag",
-      "httpStatus": 200
-    },
-    {
-      "id": "upload_check_exist",
-      "kind": "positive",
-      "method": "POST",
-      "path": "/files/exists-by-hash",
-      "code": 0,
-      "message": "success",
-      "httpStatus": 200
-    },
-    {
       "id": "upload_file_detail",
       "kind": "negative",
       "method": "GET",
@@ -363,6 +345,24 @@
       "kind": "positive",
       "method": "GET",
       "path": "/files/{id}",
+      "code": 0,
+      "message": "success",
+      "httpStatus": 200
+    },
+    {
+      "id": "upload_presign_url",
+      "kind": "negative",
+      "method": "POST",
+      "path": "/files/00000000-0000-0000-0000-000000000000/presign-url",
+      "code": -1,
+      "message": "filestore: file not found",
+      "httpStatus": 200
+    },
+    {
+      "id": "upload_presign_url",
+      "kind": "positive",
+      "method": "POST",
+      "path": "/files/{id}/presign-url",
       "code": 0,
       "message": "success",
       "httpStatus": 200

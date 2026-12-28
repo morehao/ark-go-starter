@@ -324,21 +324,11 @@ export async function listAsyncTaskRuns(
   )
 }
 
-// ============================ 文件 Files ============================
+// ============================ 文件 Files / Uploads ============================
 
-/** 删除文件。 */
+/** 删除文件（软删）。 */
 export async function deleteFile(id: string): Promise<void> {
   await call<unknown>('DELETE', `/v1/demo/files/${id}`)
-}
-
-/**
- * 按内容哈希查重（golib v1.43.5 起 `POST /files/check-exist` 改名 exists-by-hash）。
- * 响应只有 { exists }：命中只代表内容已存在，不再返回文件记录（无 HTTP 秒传路由）。
- */
-export async function existsByHash(contentHash: string): Promise<{ exists: boolean }> {
-  return callOK<{ exists: boolean }>('POST', '/v1/demo/files/exists-by-hash', {
-    content_hash: contentHash,
-  })
 }
 
 /** 直接拉取文件内容（/serve 直出）：返回状态码、Content-Type 与文本内容。 */
@@ -353,16 +343,14 @@ export async function serveFile(
   }
 }
 
-/** 文件完整详情（GET /files/{id}，业务码非 0 时抛错）。 */
+/** 文件详情（ginupload.fileDetailResponse；POST /files、GET /files/{id}、complete 都返回它）。 */
 export interface FileDetailRec {
   file_id: string
   content_hash: string
   name: string
+  scene: string
   size: number
   mime_type: string
-  storage_uri: string
-  multipart_upload_id?: string
-  status: string
   created_at: string
   updated_at: string
 }
@@ -382,9 +370,71 @@ export async function presignFile(
   )
 }
 
-/** 列举分片会话已上传分片（GET /files/{id}/parts）。 */
-export async function listFileParts(
-  id: string,
+/** 上传任务详情（ginupload.uploadDetailResponse）。 */
+export interface UploadDetailRec {
+  upload_id: string
+  file_id?: string
+  mode: string
+  status: string
+  name: string
+  scene: string
+  expected_hash?: string
+  expected_size?: number
+  expires_at: string
+  completed_at?: string
+}
+
+/** 创建上传任务（POST /uploads；multipart 或 presigned）。 */
+export async function createUploadDirect(body: {
+  mode: 'multipart' | 'presigned'
+  name: string
+  scene?: string
+  expected_hash?: string
+  expected_size?: number
+}): Promise<UploadDetailRec> {
+  return callOK<UploadDetailRec>('POST', '/v1/demo/uploads', body)
+}
+
+/** 查询上传任务详情（GET /uploads/{uploadID}）。 */
+export async function getUploadDetail(uploadId: string): Promise<UploadDetailRec> {
+  return callOK<UploadDetailRec>('GET', `/v1/demo/uploads/${uploadId}`)
+}
+
+/** 获取单个分片的预签名上传地址（POST /uploads/{uploadID}/parts）。 */
+export async function presignUploadPart(
+  uploadId: string,
+  partNumber: number,
+): Promise<{ url: string; method: string; headers: Record<string, string[]>; expires_in: number }> {
+  return callOK('POST', `/v1/demo/uploads/${uploadId}/parts`, { part_number: partNumber })
+}
+
+/** 获取预签名直传地址（POST /uploads/{uploadID}/presign-url，仅 presigned 任务）。 */
+export async function presignUploadPut(
+  uploadId: string,
+): Promise<{ url: string; method: string; headers: Record<string, string[]>; expires_in: number }> {
+  return callOK('POST', `/v1/demo/uploads/${uploadId}/presign-url`)
+}
+
+/** 完成上传任务（POST /uploads/{uploadID}/complete），返回最终文件详情。 */
+export async function completeUploadDirect(
+  uploadId: string,
+  parts?: Array<{ part_number: number; etag: string }>,
+): Promise<FileDetailRec> {
+  return callOK<FileDetailRec>(
+    'POST',
+    `/v1/demo/uploads/${uploadId}/complete`,
+    parts ? { parts } : {},
+  )
+}
+
+/** 取消上传任务（DELETE /uploads/{uploadID}）。 */
+export async function abortUpload(uploadId: string): Promise<void> {
+  await call<unknown>('DELETE', `/v1/demo/uploads/${uploadId}`)
+}
+
+/** 列举上传任务已上传分片（GET /uploads/{uploadID}/parts）。 */
+export async function listUploadParts(
+  uploadId: string,
   query: { maxParts?: number; partNumberMarker?: number } = {},
 ): Promise<{
   parts: Array<{ part_number: number; etag: string }>
@@ -397,55 +447,24 @@ export async function listFileParts(
     search.set('part_number_marker', String(query.partNumberMarker))
   }
   const qs = search.toString()
-  return callOK(`GET`, `/v1/demo/files/${id}/parts${qs ? `?${qs}` : ''}`)
-}
-
-/** 以 query 形式拉取文件内容（GET /files/serve?file_id= 或 ?storage_uri=）。 */
-export async function serveFileByQuery(
-  query: { fileId?: string; storageUri?: string },
-): Promise<{ status: number; text: string }> {
-  const search = new URLSearchParams()
-  if (query.fileId) search.set('file_id', query.fileId)
-  if (query.storageUri) search.set('storage_uri', query.storageUri)
-  const resp = await fetch(`${API_BASE}/v1/demo/files/serve?${search.toString()}`)
-  return { status: resp.status, text: await resp.text() }
-}
-
-/** 以 query 形式取 302 重定向（GET /files/redirect?file_id=），返回状态码与 Location。 */
-export async function redirectFileByQuery(
-  query: { fileId?: string; storageUri?: string },
-): Promise<{ status: number; location: string }> {
-  const search = new URLSearchParams()
-  if (query.fileId) search.set('file_id', query.fileId)
-  if (query.storageUri) search.set('storage_uri', query.storageUri)
-  const resp = await fetch(`${API_BASE}/v1/demo/files/redirect?${search.toString()}`, {
-    redirect: 'manual',
-  })
-  return { status: resp.status, location: resp.headers.get('location') ?? '' }
-}
-
-/** 上传接口返回的文件记录（对齐 ginupload.fileRecordResponse）。 */
-export interface FileRecordRec {
-  file_id: string
-  name: string
-  mime_type: string
-  status: string
+  return callOK(`GET`, `/v1/demo/uploads/${uploadId}/parts${qs ? `?${qs}` : ''}`)
 }
 
 /** 通过 REST 直接上传一份文本文件（multipart），返回文件记录；用于造数。 */
 export async function uploadFileDirect(
   name: string,
   content: Buffer,
-  contentHash: string,
-): Promise<FileRecordRec> {
+  contentHash?: string,
+): Promise<FileDetailRec> {
   const form = new FormData()
   // 用 Uint8Array 视图构造 Blob，避免 Node Buffer<ArrayBufferLike> 与 BlobPart 的类型不兼容
   form.append('file', new Blob([new Uint8Array(content)]), name)
-  form.append('content_hash', contentHash)
+  // content_hash 是可选预期值：传了服务端会比对，不传由服务端自行实测计算
+  if (contentHash) form.append('content_hash', contentHash)
   const resp = await fetch(`${API_BASE}/v1/demo/files`, { method: 'POST', body: form })
   const text = await resp.text()
   if (!resp.ok) throw new Error(`upload -> HTTP ${resp.status}: ${text}`)
-  const body = JSON.parse(text) as ApiResp<FileRecordRec>
+  const body = JSON.parse(text) as ApiResp<FileDetailRec>
   if (body.code !== 0) throw new Error(`upload -> code=${body.code}: ${body.msg}`)
   return body.data
 }
