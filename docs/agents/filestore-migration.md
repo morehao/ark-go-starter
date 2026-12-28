@@ -23,9 +23,9 @@ golib v1.43.7（#196）把 filestore 改为**全局去重三表**：`core_file_b
 
 | 文件 | 作用 |
 |---|---|
-| `apps/api/cmd/filestore-migrate` | 离线迁移 Go 工具：`precheck` / `init` / `apply` / `verify` / `switch` / `all` |
+| `apps/api/cmd/filestore-migrate` | 离线迁移 Go 工具：`precheck` / `init` / `apply` / `verify` / `switch` / `all`；含旧文件时间戳回填与校验 |
 | `scripts/sql/filestore_v1437_staging.sql` | 建 staging 三表（`*_new` 后缀），幂等；来源 golib `filestore/migrations/global_dedup/postgres.sql` 的建 staging 段 |
-| `scripts/sql/filestore_v1437_switch.sql` | 切换与回退的手工 SQL 参考（与工具 `switch` 等价） |
+| `scripts/sql/filestore_v1437_switch.sql` | 切换与回退的手工 SQL 参考（与工具 `switch` 等价；动态处理旧索引/pkey 命名） |
 | golib `filestore/migrations/backfill` | 回填核心：`Precheck` 逐对象回读实际 SHA-256/大小/MIME 并按实际哈希分组；`Apply` 写 staging；`Verify` 对账 |
 
 回填**不采信旧 `content_hash`**：旧实现允许非标准指纹，因此必须通过 storage 驱动回读每个对象字节重新计算 SHA-256，才能正确合并相同内容。对象读取使用配置里的 `file_storage.storage`（本仓库为 local 驱动）。
@@ -51,7 +51,7 @@ golib v1.43.7（#196）把 filestore 改为**全局去重三表**：`core_file_b
 # 1) 只读预检：逐对象回读 SHA-256/大小/MIME，输出计划数量与全部异常（不写任何表）
 go run ./apps/api/cmd/filestore-migrate -phase precheck
 
-# 2)（确认预检通过后）一键完成：建 staging → Apply → Verify → Switch → filestore.Migrate 校验
+# 2)（确认预检通过后）一键完成：建 staging → Apply → 回填旧文件时间戳 → Verify → Switch → filestore.Migrate 校验
 go run ./apps/api/cmd/filestore-migrate -phase all
 ```
 
@@ -59,9 +59,9 @@ go run ./apps/api/cmd/filestore-migrate -phase all
 
 ```bash
 go run ./apps/api/cmd/filestore-migrate -phase init    # 执行 scripts/sql/filestore_v1437_staging.sql
-go run ./apps/api/cmd/filestore-migrate -phase apply   # 再次预检并写 staging（OnConflict DoNothing）
-go run ./apps/api/cmd/filestore-migrate -phase verify  # 数量 / FileID 集合 / content_hash 唯一性对账
-go run ./apps/api/cmd/filestore-migrate -phase switch  # 事务内改索引名与表名，随后 filestore.Migrate 校验
+go run ./apps/api/cmd/filestore-migrate -phase apply   # 再次预检并写 staging（OnConflict DoNothing）+ 回填旧文件时间戳
+go run ./apps/api/cmd/filestore-migrate -phase verify  # 数量 / FileID 集合 / content_hash 唯一性 / 时间戳逐行一致对账
+go run ./apps/api/cmd/filestore-migrate -phase switch  # 回填时间戳 + 对账后事务改索引名与表名，随后 filestore.Migrate 校验
 ```
 
 ### 预检异常怎么处理
@@ -77,9 +77,28 @@ go run ./apps/api/cmd/filestore-migrate -phase switch  # 事务内改索引名�
 
 `all`/`switch` 只在**无阻断异常且无在途文件**时继续；`verify` 还会额外核对 staging FileID 集合与迁移计划完全一致。
 
+### 旧文件时间戳回填（重要）
+
+golib `backfill.Apply` 的 `FilePlan` 只写 `id/app_id/blob_id/name/scene/deleted_at`，**不写 `created_at` / `updated_at`**。若不处理，迁移后历史文件的详情时间会是 `0001-01-01T00:00:00Z`。
+
+本工具在 `backfill.Apply` 之后、`Verify`/`Switch` 之前，从旧 `core_file` 按 `id` 回填 staging `core_file_new.created_at` / `updated_at`：
+
+```sql
+UPDATE core_file_new AS n
+   SET created_at = o.created_at,
+       updated_at = o.updated_at
+  FROM core_file AS o
+ WHERE o.id = n.id
+   AND (n.created_at IS DISTINCT FROM o.created_at OR n.updated_at IS DISTINCT FROM o.updated_at)
+```
+
+- 采用 `IS DISTINCT FROM` 幂等更新；`-phase apply` 末尾、`-phase all` 的 Apply 之后、以及 `-phase verify` / `-phase switch` 进入对账前都会执行（兼容只跑过旧版 `apply` 的 staging）。
+- **保留旧值原样**：旧值为 `NULL` 时 staging 保持 `NULL`，不使用 `now()`/零值伪造；旧值非 NULL 时原样复制。
+- `Verify` 会逐行比对 staging 与旧 `core_file` 的 `created_at`/`updated_at`：任何不一致（含旧值非 NULL 而 staging 为 NULL）都会阻断切换；旧值为 NULL 的数量会以 `preserved_null_timestamps` 打印出来供核对。
+
 ### 切换做了什么
 
-1. 旧表索引统一加 `legacy_` 前缀（释放 `idx_core_file_blob_id` / `idx_core_file_deleted_at` 等经典名字；PostgreSQL 索引名 schema 内全局唯一，golib 的切换 SQL 未包含这一步，直接改名会冲突）。
+1. 旧表索引统一加 `legacy_` 前缀（释放 `idx_core_file_blob_id` / `idx_core_file_deleted_at` 等经典名字；PostgreSQL 索引名 schema 内全局唯一，golib 的切换 SQL 未包含这一步，直接改名会冲突）。**旧表主键索引有两种来源，工具与手工 SQL 都动态处理**：fresh v1.43.5 自动建表为 `core_file_blob_pkey` + `core_file_pkey`；≤v1.43.4 经 golib `postgres.sql` 改名升级为 `core_file_pkey` + `core_file_upload_pkey`。若漏掉 `core_file_blob_pkey → legacy_core_file_blob_pkey`，`core_file_blob_new_pkey → core_file_blob_pkey` 会报 relation already exists。
 2. staging 索引去掉 `_new` 后缀（`*_new_pkey` → `*_pkey`）。
 3. 旧 `core_file_blob` → `core_file_blob_legacy`、旧 `core_file` → `core_file_legacy`；staging 三表转正为 `core_file_blob` / `core_file` / `core_file_upload`。
 4. 事务提交后执行 `filestore.Migrate(db)` 校验/幂等补齐目标三表。
@@ -99,16 +118,30 @@ make e2e APP=demo
 人工复核项：
 
 - 各应用 completed File 数量与迁移前一致（`Report.ScannedFiles`/`CompletedFiles` 报告可核对）；
-- 软删除 File 的 `deleted_at` 保留；
+- 软删除 File 的 `deleted_at` 保留；`created_at` / `updated_at` 与旧表逐行一致（旧 NULL 保持 NULL）；可手工复核：
+  ```sql
+  -- 迁移后（切换后旧表为 core_file_legacy）；期望 0
+  SELECT count(*) FROM core_file n JOIN core_file_legacy o ON o.id = n.id
+   WHERE n.created_at IS DISTINCT FROM o.created_at
+      OR n.updated_at IS DISTINCT FROM o.updated_at;
+  ```
 - `core_file_blob.content_hash` 全局唯一（`Verify.Problems` 为空）；
 - `core_file.blob_id` 零悬空引用；
 - 历史文件详情 / serve / presign 下载可读；越权与软删除可见性行为不变。
+
+迁移工具自身有可运行的集成测试（需本地 PG，自动创建/清理临时库，不触碰 `demo`）：
+
+```bash
+go test -tags=integration ./apps/api/cmd/filestore-migrate -v
+```
+
+覆盖两种旧主键命名来源、`Apply` 后未回填时间戳被 `Verify` 阻断、幂等回填后时间戳与旧表一致、软删除时间保留、同内容 Blob 合并、旧表保留与 NULL 时间戳不被伪造。
 
 ## 6. 回退
 
 切换后、开放写入前发现异常时回退：
 
-- 手工回退 SQL 见 `scripts/sql/filestore_v1437_switch.sql` 第 2 段（目标表 → `*_failed`，旧表转回原名，索引名还原）。迁移工具不提供自动回退。
+- 手工回退 SQL 见 `scripts/sql/filestore_v1437_switch.sql` 第 2 段（目标表 → `*_failed`，目标索引统一加 `failed_` 前缀释放经典名；旧表转回原名，旧索引去 `legacy_` 前缀还原；动态处理两种旧 pkey 命名）。迁移工具不提供自动回退。
 - 若切换后已经产生增量写入，**禁止直接覆盖**：先停写并导出增量（`core_file` / `core_file_blob` / `core_file_upload`），再制定回放/修复方案。
 - 最稳妥的兜底是从迁移前的备份恢复（`demo_bak_pre_1437` / `demo_pre_1437.dump`）。
 

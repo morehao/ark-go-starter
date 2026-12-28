@@ -138,18 +138,22 @@ func loadConfig(opt *options) (*config.Config, string, string, error) {
 
 // openDB 按配置初始化数据库连接；DB 日志只保留 error，避免 debug SQL 淹没报告。
 func openDB(cfg *config.Config) (*gorm.DB, error) {
-	quietLog := &glog.LogConfig{
+	db, err := dbgorm.New(&cfg.DBConfigs[0], dbgorm.WithLogConfig(quietDBLogConfig()))
+	if err != nil {
+		return nil, fmt.Errorf("init db: %w", err)
+	}
+	return db, nil
+}
+
+// quietDBLogConfig 返回迁移工具使用的静默 DB 日志配置（只保留 error）。
+func quietDBLogConfig() *glog.LogConfig {
+	return &glog.LogConfig{
 		Service:    "filestore-migrate",
 		Module:     "db",
 		Level:      glog.ErrorLevel,
 		Writers:    []glog.WriterConfig{{Type: glog.WriterConsole, Level: glog.ErrorLevel}},
 		LoggerType: glog.LoggerTypeZap,
 	}
-	db, err := dbgorm.New(&cfg.DBConfigs[0], dbgorm.WithLogConfig(quietLog))
-	if err != nil {
-		return nil, fmt.Errorf("init db: %w", err)
-	}
-	return db, nil
 }
 
 // dispatch 按 schema 状态决定是否执行迁移；空库/目标库直接放行。
@@ -270,6 +274,10 @@ func (e *migrateEnv) phaseApply(ctx context.Context) error {
 	if err := backfill.Apply(ctx, e.db, rep, backfill.Options{}); err != nil {
 		return fmt.Errorf("apply: %w", err)
 	}
+	// backfill.Apply 不写 created_at/updated_at；按旧 core_file 原值回填 staging（含 NULL，不伪造）。
+	if err := backfillFileTimestamps(e.db); err != nil {
+		return err
+	}
 	fmt.Println("[filestore-migrate] apply done: staging tables written (idempotent)")
 	return nil
 }
@@ -283,6 +291,10 @@ func (e *migrateEnv) phaseVerify(ctx context.Context) error {
 	if err := blockIfUnsafe(rep); err != nil {
 		return err
 	}
+	// 幂等回填旧文件时间戳，兼容先前只跑过旧版 apply 的 staging。
+	if err := backfillFileTimestamps(e.db); err != nil {
+		return err
+	}
 	return verifyStaging(ctx, e.db, rep)
 }
 
@@ -293,6 +305,10 @@ func (e *migrateEnv) phaseSwitch(ctx context.Context) error {
 		return err
 	}
 	if err := blockIfUnsafe(rep); err != nil {
+		return err
+	}
+	// 幂等回填旧文件时间戳后再对账/切换。
+	if err := backfillFileTimestamps(e.db); err != nil {
 		return err
 	}
 	if err := verifyStaging(ctx, e.db, rep); err != nil {
@@ -315,6 +331,9 @@ func (e *migrateEnv) phaseAll(ctx context.Context) error {
 	}
 	if err := backfill.Apply(ctx, e.db, rep, backfill.Options{}); err != nil {
 		return fmt.Errorf("apply: %w", err)
+	}
+	if err := backfillFileTimestamps(e.db); err != nil {
+		return err
 	}
 	if err := verifyStaging(ctx, e.db, rep); err != nil {
 		return err
@@ -390,7 +409,65 @@ func verifyStaging(ctx context.Context, db *gorm.DB, rep *backfill.Report) error
 	if !res.OK {
 		return fmt.Errorf("verify failed: %s", strings.Join(res.Problems, "; "))
 	}
-	return verifyStagingFileIDs(db, rep)
+	if err := verifyStagingFileIDs(db, rep); err != nil {
+		return err
+	}
+	return verifyFileTimestamps(db)
+}
+
+// backfillFileTimestampsSQL 从旧 core_file 按 id 回填 staging core_file_new 的 created_at/updated_at。
+//
+// golib backfill.Apply 的 FilePlan 只写 id/app_id/blob_id/name/scene/deleted_at，不写时间戳；
+// 若不回填，迁移后的历史文件创建/更新时间会变成 NULL（详情输出 0001-01-01T00:00:00Z）。
+// 这里按旧值原样回填（旧值为 NULL 时保留 NULL，不用 now()/零值伪造），并用
+// IS DISTINCT FROM 仅更新不一致行，可重复执行。
+const backfillFileTimestampsSQL = `
+UPDATE core_file_new AS n
+   SET created_at = o.created_at,
+       updated_at = o.updated_at
+  FROM core_file AS o
+ WHERE o.id = n.id
+   AND (n.created_at IS DISTINCT FROM o.created_at OR n.updated_at IS DISTINCT FROM o.updated_at)`
+
+// backfillFileTimestamps 在 staging 三表建好且 Apply 之后，按旧 core_file 回填文件时间戳（幂等）。
+func backfillFileTimestamps(db *gorm.DB) error {
+	if !db.Migrator().HasTable("core_file_new") {
+		return errors.New("staging table core_file_new not found; run -phase init and -phase apply first")
+	}
+	res := db.Exec(backfillFileTimestampsSQL)
+	if res.Error != nil {
+		return fmt.Errorf("backfill file timestamps: %w", res.Error)
+	}
+	fmt.Printf("[filestore-migrate] file timestamps backfilled from legacy core_file: updated_rows=%d (legacy NULL preserved)\n", res.RowsAffected)
+	return nil
+}
+
+// verifyFileTimestamps 校验 staging core_file_new 的 created_at/updated_at 与旧 core_file 逐行一致。
+//
+// 旧值为 NULL 时要求 staging 也为 NULL（保留原值，不伪造）；旧值非 NULL 而 staging 为 NULL
+// 或两者不等都会被判定为不一致并阻断切换。
+func verifyFileTimestamps(db *gorm.DB) error {
+	var mismatches int64
+	if err := db.Raw(`
+SELECT count(*)
+  FROM core_file_new AS n
+  JOIN core_file AS o ON o.id = n.id
+ WHERE n.created_at IS DISTINCT FROM o.created_at
+    OR n.updated_at IS DISTINCT FROM o.updated_at`).Scan(&mismatches).Error; err != nil {
+		return fmt.Errorf("verify file timestamps: %w", err)
+	}
+	if mismatches > 0 {
+		return fmt.Errorf("verify failed: %d staging file row(s) have created_at/updated_at not matching legacy core_file (run -phase apply or -phase verify to backfill)", mismatches)
+	}
+	var stagedRows, nullTimestamps int64
+	if err := db.Raw(`SELECT count(*) FROM core_file_new`).Scan(&stagedRows).Error; err != nil {
+		return fmt.Errorf("verify file timestamps: count staging rows: %w", err)
+	}
+	if err := db.Raw(`SELECT count(*) FROM core_file_new WHERE created_at IS NULL OR updated_at IS NULL`).Scan(&nullTimestamps).Error; err != nil {
+		return fmt.Errorf("verify file timestamps: count null timestamps: %w", err)
+	}
+	fmt.Printf("[filestore-migrate] verify: file timestamps match legacy core_file (rows=%d, preserved_null_timestamps=%d)\n", stagedRows, nullTimestamps)
+	return nil
 }
 
 // verifyStagingFileIDs 核对 staging FileID 集合与迁移计划完全一致，避免「数量相同但内容不同」。

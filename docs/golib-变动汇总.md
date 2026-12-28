@@ -884,8 +884,9 @@ golib v1.43.5 起 `exists-by-hash` 只回 `{exists}`，且**没有公开的 HTTP
 | `apps/api/README.md` | 内置模块路由说明 `ginupload`：`/files`、`/uploads`、`/objects` |
 | `docs/agents/golib.md` | golib 当前版本 `v1.43.7`；filestore 能力行更新为全局去重三表 + `/files` & `/uploads` 新路由与迁移指引 |
 | `docs/agents/filestore-migration.md` / `docs/agents/README.md` / `AGENTS.md` | 新增迁移 runbook（按列识别 schema、Precheck/Apply/Verify/Switch、异常处理、回退、本地对象丢失重置）并加入文档索引/导航 |
-| `scripts/sql/filestore_v1437_staging.sql` / `filestore_v1437_switch.sql` | staging 三表建表（幂等）；切换与回退手工 SQL（含旧索引统一 `legacy_` 前缀，避免与目标索引同名冲突） |
-| `apps/api/cmd/filestore-migrate/main.go` | 离线迁移工具：`-phase precheck/init/apply/verify/switch/all`；按列判定 schema（`mode` vs `upload_id`）；用 storage 驱动回读旧对象实际 SHA-256 分组（调用 golib `filestore/migrations/backfill`）；Verify 额外核对 staging FileID 集合；Switch 事务内改索引名/表名后以 `filestore.Migrate` 校验 |
+| `scripts/sql/filestore_v1437_staging.sql` / `filestore_v1437_switch.sql` | staging 三表建表（幂等）；切换与回退手工 SQL（与工具逻辑一致：动态把旧表全部索引加 `legacy_` 前缀，覆盖 fresh v1.43.5 的 `core_file_blob_pkey + core_file_pkey` 与升级来源的 `core_file_pkey + core_file_upload_pkey`，避免 `core_file_blob_new_pkey → core_file_blob_pkey` 等改名冲突） |
+| `apps/api/cmd/filestore-migrate/main.go` | 离线迁移工具：`-phase precheck/init/apply/verify/switch/all`；按列判定 schema（`mode` vs `upload_id`）；用 storage 驱动回读旧对象实际 SHA-256 分组（调用 golib `filestore/migrations/backfill`）；**Apply 后/Verify/Switch 前从旧 `core_file` 按 id 幂等回填 `core_file_new.created_at/updated_at`（旧 NULL 保留、不伪造）**；Verify 额外核对 staging FileID 集合与时间戳逐行一致；Switch 事务内改索引名/表名后以 `filestore.Migrate` 校验 |
+| `apps/api/cmd/filestore-migrate/main_test.go` | 新增 integration 测试（`//go:build integration`，自动创建/清理临时库）：覆盖两种旧主键命名来源、Apply 后未回填时间戳被 Verify 阻断、幂等回填后与旧表时间戳一致、软删除时间保留、同内容 Blob 合并、旧表保留、旧 NULL 时间戳不伪造 |
 
 ### 15.3 数据迁移（旧两表 → 三表）
 
@@ -900,12 +901,15 @@ golib v1.43.5 起 `exists-by-hash` 只回 `{exists}`，且**没有公开的 HTTP
    go run ./apps/api/cmd/filestore-migrate -phase all
    ```
 
-   `all` = Precheck（逐对象回读实际 SHA-256/大小/MIME，按实际哈希分组）→ 建 staging `*_new` 三表 → `backfill.Apply` 写 staging（幂等）→ `backfill.Verify` + FileID 集合核对 → Switch（事务改索引名/表名）→ `filestore.Migrate` 校验。
+   `all` = Precheck（逐对象回读实际 SHA-256/大小/MIME，按实际哈希分组）→ 建 staging `*_new` 三表 → `backfill.Apply` 写 staging（幂等）→ **回填旧文件时间戳** → `backfill.Verify` + FileID 集合 + 时间戳逐行核对 → Switch（事务改索引名/表名）→ `filestore.Migrate` 校验。
 4. **阻断项**：`unreadable` / `invalid_uri` / `missing_blob` / `hash_mismatch` 与在途旧文件（`in_flight > 0`）会阻止继续；`unreferenced_blob` / `size_mismatch` 仅警告并如实打印，绝不静默丢数据。
-5. **切换细节**：旧表索引先统一加 `legacy_` 前缀，staging 索引去 `_new` 后转正；旧表保留为 `core_file_blob_legacy` / `core_file_legacy` 备查；物理对象不删除。回退 SQL 见 `scripts/sql/filestore_v1437_switch.sql`。
-6. **本地/已演练验证**：
+5. **旧文件时间戳**：golib `backfill.Apply` 的 `FilePlan/Apply` 不写 `created_at`/`updated_at`；本工具在 Apply 末尾及 `verify`/`switch` 对账前幂等执行 `UPDATE core_file_new ... FROM core_file o WHERE o.id = n.id`（`IS DISTINCT FROM` 仅更新不一致行），按旧值原样回填（旧 NULL 保持 NULL，不伪造）；Verify 逐行比对，任何不一致（含旧值非 NULL 而 staging 为 NULL）阻断切换，打印 `preserved_null_timestamps` 供核对。
+6. **切换细节**：旧表全部索引先统一加 `legacy_` 前缀（覆盖 fresh v1.43.5 与升级两种主键索引命名），staging 索引去 `_new` 后转正；旧表保留为 `core_file_blob_legacy` / `core_file_legacy` 备查；物理对象不删除。手工 SQL `scripts/sql/filestore_v1437_switch.sql` 使用与 Go 工具一致的动态索引改名（DO block），回退段同样对称处理。
+7. **本地/已演练验证**：
    - 在隔离库 `demo_v1437_migrate_test` 上用真实对象数据演练：4 个旧 Blob（其中 2 个实际内容相同但旧哈希不同、1 个孤儿 Blob）、3 条旧 File（含 1 条软删除）→ Precheck 报告 `planned_blobs=2`、`soft_deleted=1`、`unreferenced_blob` 警告；`-phase all` 成功；迁移后 2 条 Blob（同内容按实际 SHA-256 合并、保留最早记录）、3 条 File 且软删除时间保留、`core_file_upload` 已建、旧表/旧索引保留；再次运行输出 `already target`。
    - 空库路径输出 `fresh`（无需迁移，启动 AutoMigrate）；pre-v1.43.5 旧 `core_file_upload`（`upload_id` 无 `mode`）被正确识别为 `legacy-pre-v1.43.5` 并拒绝继续。
+   - 迁移工具 integration 测试通过：`TestMigrateBackfillsLegacyFileTimestamps`（fresh / upgraded 两种旧主键命名，验证 Apply 后未回填时间戳时 Verify 阻断、回填两次幂等后通过、切换前后时间戳与旧表逐行一致、软删除时间保留、Blob 合并、旧表保留）与 `TestBackfillFileTimestampsPreservesLegacyNull`（旧 NULL 保持 NULL，不伪造）。
+   - 另在隔离库做 CLI `-phase all` 与服务化分阶段演练：`init → apply → verify` 后执行手工 `scripts/sql/filestore_v1437_switch.sql`（`psql -v ON_ERROR_STOP=1`，fresh v1.43.5 的 `core_file_blob_pkey + core_file_pkey` 命名）成功；切换后 `core_file` / `core_file_blob_legacy` 时间戳 mismatch=0、旧索引均加 `legacy_` 前缀、`core_file_blob_pkey` 等目标索引名正确、`-phase precheck` 输出 `target-v1.43.7-three-table` 并经 `filestore.Migrate` 校验。
    - **本机 `demo` 开发库**：旧两表 38 条 File / 29 条 Blob 的存储对象已全部缺失（`.local/storage` 为空，均为历史 e2e 残留），Precheck 正确以 `missing_blob/unreadable` 阻断；已先整库备份为 `demo_bak_pre_1437`，再按 runbook 第 7 节删除旧两表并由 `filestore.Init` AutoMigrate 重建三表用于本地测试。生产/有数据的环境必须走上述 Precheck→Apply→Verify→Switch 正式流程。
 
 ### 15.4 验证
@@ -922,6 +926,7 @@ golib v1.43.5 起 `exists-by-hash` 只回 `{exists}`，且**没有公开的 HTTP
 | `make e2e-frontend`（本地 8099 后端 + Playwright） | 61 passed，1 skipped（既有 iam-login skip） |
 | `bash tests/e2e/golden/collect.sh --check` | 0 差异 |
 | 前端 `pnpm typecheck` / `pnpm lint` / `pnpm build` | 通过（lint 0 error，仅 7 条既有 react-hooks warning） |
-| 迁移工具演练（隔离库旧→新 / 空库 / pre-v1.43.5 守卫） | 全部符合预期（见 15.3） |
+| `go test -tags=integration ./apps/api/cmd/filestore-migrate -v` | 通过（两种旧主键命名 + 时间戳回填/拦截 + NULL 保留） |
+| 迁移工具演练（隔离库旧→新 / 空库 / pre-v1.43.5 守卫 / 手工切换 SQL） | 全部符合预期（见 15.3） |
 
 > 说明：本仓库验收未启用 `WithAppScope`（单租户），`core_file_blob` 全局去重与 `core_file` 逻辑权限在单租户下行为等价；多租户复用/授权语义由 golib 单测覆盖，本仓未新增多租户配置。
