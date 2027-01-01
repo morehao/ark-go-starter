@@ -230,12 +230,12 @@ jobs:
           fi
 
       - name: golangci-lint (pkg)
-        uses: golangci/golangci-lint-action@v9
+        uses: golangci/golangci-lint-action@v10
         with:
           version: ${{ env.GOLANGCI_LINT_VERSION }}
           working-directory: pkg
       - name: golangci-lint (apps/api)
-        uses: golangci/golangci-lint-action@v9
+        uses: golangci/golangci-lint-action@v10
         with:
           version: ${{ env.GOLANGCI_LINT_VERSION }}
           working-directory: apps/api
